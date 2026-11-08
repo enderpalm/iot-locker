@@ -113,6 +113,8 @@ schema.sql       database tables, applied when the db container is created
 
 ## Deploying to the cloud
 
+**Step-by-step Lightsail guide, with updating, backups, pausing and cost: [setup.md](setup.md).** The summary below is the short version.
+
 Both ways need a Linux VM with Docker (any VPS: 1 vCPU and 1 GB RAM is enough), with ports 80 and 443 open. Caddy (`--profile cloud`) gives the API HTTPS with a free Let's Encrypt certificate. You don't need to buy a domain: `<your-ip-with-dashes>.sslip.io` (for example `203-0-113-7.sslip.io`) points at your VM.
 
 ### Mock mode (demo, no hardware)
