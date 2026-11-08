@@ -1,6 +1,6 @@
 # Anti-Fanum Tax Vault: frontend
 
-The website for the parcel locker: React + Vite + TypeScript, hosted on Vercel as static files. It started from the local design prototype (`../UI/`, not pushed) and talks to the backend in the `Backend` branch. The specs are in the project's `docs/` folder: `2-frontend-functional-requirements.md` and `3-frontend-design-plan.md`.
+The website for the parcel locker: React + Vite + TypeScript, hosted on Vercel as static files at **https://anti-fanum-tax-vault.vercel.app**. It started from the local design prototype (`../UI/`, not pushed) and talks to the backend in the `Backend` branch. The specs are in the project's `docs/` folder: `2-frontend-functional-requirements.md` and `3-frontend-design-plan.md`.
 
 ## Run it locally
 
@@ -39,6 +39,8 @@ src/ui.tsx, art.tsx   buttons, chips, banners, dialogs; the mascot and locker dr
 
 ## Deploy (Vercel)
 
+The live site is https://anti-fanum-tax-vault.vercel.app. It calls the backend on the Lightsail VM, whose address is the `VITE_API_URL` set in Vercel.
+
 Deploy the backend first (Backend branch README, "Deploying to the cloud"), so you know its HTTPS address.
 
 **Option A, Vercel CLI (works without admin rights on the GitHub repo).** From this folder:
@@ -52,7 +54,9 @@ Redeploy with `npx vercel --prod` after each change. `VITE_API_URL` is baked in 
 
 **Option B, Git integration (deploys on every push).** It needs the Vercel GitHub app on the repo owner's account, so the owner has to approve it. In Vercel: import `enderpalm/iot-locker`, root directory `Frontend`, production branch `Frontend` (Settings → Git), env `VITE_API_URL`.
 
-Then, on the backend, set `FRONTEND_URL` to the exact Vercel address (no trailing slash) and run `docker compose --profile cloud up -d` again. CORS and the Discord sign-in redirect depend on it. Only that one address is allowed, so Vercel preview URLs can't call the API.
+Then, on the backend, set `FRONTEND_URL` to the exact Vercel address (`https://anti-fanum-tax-vault.vercel.app`, no trailing slash) and run `docker compose --profile cloud up -d --force-recreate api`. CORS and the Discord sign-in redirect depend on it. Only that one address is allowed, so Vercel preview URLs can't call the API.
+
+Checking a deploy: open the site and sign in with Discord. If sign-in fails or pages show "can't reach the server", the browser console names the cause. A CORS error means `FRONTEND_URL` doesn't match exactly; a request going to `localhost` or the Vercel address itself means `VITE_API_URL` wasn't set before the build (set it, then `npx vercel --prod` again).
 
 `vercel.json` sends every path to `index.html`, so links like `/pickup/<token>` work when opened directly.
 
@@ -63,6 +67,7 @@ Then, on the backend, set `FRONTEND_URL` to the exact Vercel address (no trailin
 - [x] Recipient pages: orders (live), new order (ban banner), notifications, settings (name, Discord messages, face, delete account).
 - [x] Courier drop with `session_key` and lockout, live drop progress, pickup link, invite with consent and camera.
 - [x] **Admin pages** use the real admin endpoints (overview, users, overdue and take-out, alerts, invites, health) and update live. On the simulated locker the superadmin also gets test tools on Health: pick a fake-locker scenario, or wipe all test data except the users.
-- [ ] **Deploy to Vercel** and set `FRONTEND_URL` on the backend.
+- [x] **Deployed to Vercel** at https://anti-fanum-tax-vault.vercel.app with the CLI. Redeploy with `npx vercel --prod` after changes.
+- [x] Admin Health explains the Discord bot (online status, the permissions it needs, the status channels) next to the "Test Discord" button.
 - [ ] **Check the real Discord sign-in end to end** once the backend runs with real Discord credentials. It has only been tested through mock mode.
 - [ ] Try the camera on real phones (iOS Safari and Android Chrome). It was tested with Chrome's fake camera.
