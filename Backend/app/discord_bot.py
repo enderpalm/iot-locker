@@ -124,7 +124,7 @@ async def _stats_loop():
     if not home:
         return
     async with _bot_http() as h:
-        guild, chans = None, None   # chans: [[channel id, name shown now], ...] in STAT_KEYS order
+        guild, cat, chans = None, None, None   # chans: [[channel id, name shown now], ...] in STAT_KEYS order
         while True:
             try:
                 if not guild:   # retried each round, so granting View Channel later is enough
@@ -134,7 +134,11 @@ async def _stats_loop():
                                            "View Channel there, and check it is in that channel's server")
                     guild = r.raise_for_status().json()["guild_id"]
                 names = stat_names(await db.fetch("SELECT compartment, state FROM v_locker_now ORDER BY compartment"))
-                chans = chans or await _stat_channels(h, guild, names)
+                if not chans:
+                    cat, chans = await _stat_channels(h, guild, names)
+                # keep the category the first one in the server, even after someone drags another above it
+                if body := top_order((await h.get(f"/guilds/{guild}/channels")).raise_for_status().json(), cat):
+                    (await h.patch(f"/guilds/{guild}/channels", json=body)).raise_for_status()
                 for ch, name in zip(chans, names):
                     if ch[1] == name:
                         continue
@@ -151,7 +155,17 @@ async def _stats_loop():
             await asyncio.sleep(30)
 
 
-async def _stat_channels(h: httpx.AsyncClient, guild: str, names: list[str]) -> list[list[str]]:
+def top_order(channels: list[dict], cat_id: str) -> list[dict] | None:
+    """Positions that put category cat_id first among the server's categories, or None if it already is.
+    Renumbers every category so no two share a position (Discord breaks ties by id, which looks random)."""
+    cats = sorted((c for c in channels if c["type"] == 4), key=lambda c: (c["position"], int(c["id"])))
+    if not cats or cats[0]["id"] == cat_id:
+        return None
+    order = [cat_id, *(c["id"] for c in cats if c["id"] != cat_id)]
+    return [{"id": i, "position": n} for n, i in enumerate(order)]
+
+
+async def _stat_channels(h: httpx.AsyncClient, guild: str, names: list[str]) -> tuple[str, list[list[str]]]:
     locked = [{"id": guild, "type": 0, "deny": str(CONNECT)}]   # the guild id is the @everyone role
     existing = (await h.get(f"/guilds/{guild}/channels")).raise_for_status().json()
     cat = next((c for c in existing if c["type"] == 4 and c["name"] == STATS_CATEGORY), None)
@@ -166,7 +180,7 @@ async def _stat_channels(h: httpx.AsyncClient, guild: str, names: list[str]) -> 
                 "name": name, "type": 2, "parent_id": cat["id"], "position": i,
                 "permission_overwrites": locked})).raise_for_status().json()
         out.append([c["id"], c["name"]])
-    return out
+    return cat["id"], out
 
 
 async def _register(app_id: str):

@@ -83,3 +83,12 @@ def test_stat_channel_names():
         "📦 Vault Occupied: 1/2", "🔴 Compartment 1: Occupied", "🟢 Compartment 2: Available"]
     assert stat_names([{"compartment": 1, "state": "fault"}, {"compartment": 2, "state": "open_inside"}])[0] == \
         "📦 Vault Occupied: 2/2"
+
+
+def test_top_order_puts_the_status_category_first():
+    from app.discord_bot import top_order
+    chans = [{"id": "10", "type": 4, "position": 0}, {"id": "20", "type": 4, "position": 0},
+             {"id": "30", "type": 4, "position": 1}, {"id": "5", "type": 0, "position": 0}]
+    assert top_order(chans, "10") is None                       # already first (tie broken by id)
+    assert top_order(chans, "30") == [{"id": "30", "position": 0}, {"id": "10", "position": 1},
+                                      {"id": "20", "position": 2}]
