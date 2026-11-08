@@ -12,6 +12,8 @@ The full topic and payload list is in the project's `docs/mqtt-topics.md`.
 
 ## Run it
 
+**Full setup with the cloud broker (install, `.env`, run on boot, and a test for every topic): `mqtt.md` in the `Backend` branch.** The short version:
+
 You need [uv](https://docs.astral.sh/uv/) on the Pi.
 
 ```sh
@@ -49,4 +51,4 @@ uv run pytest      # the matching rule: only waiting owners, best score wins, th
 - [ ] **LED feedback** on `gateway/feedback`. It's only logged for now.
 - [ ] **Enrolment with the Pi camera** (`enrol/cmd` `capture`). It currently answers `failed: not_built`.
 - [ ] **Real health checks:** the status message reports camera and liveness as configured, not actually probed.
-- [ ] **Run on boot:** a systemd service for `gateway.py`.
+- [x] **Run on boot:** the systemd service in `mqtt.md` (Backend branch), step 3.3.
