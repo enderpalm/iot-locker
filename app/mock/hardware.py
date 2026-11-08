@@ -1,0 +1,144 @@
+"""Fake sensor node and gateway. They speak the payloads in docs/mqtt-topics.md, so the real bridge runs unchanged."""
+import asyncio
+import random
+import uuid
+
+from app import bus, db, settings
+from app.auth import ApiError
+
+SCENARIO = "drop_ok"
+DOORS = ("c1_out", "c1_in", "c2_out", "c2_in")
+weight = {1: 0.0, 2: 0.0}
+closed = {d: True for d in DOORS}
+locks = {d: "locked" for d in DOORS}
+tilt = 0.8
+
+FLOWS = {"drop_ok", "drop_door_not_opened", "drop_no_weight", "locker_full", "interlock_refused",
+         "pickup_ok", "pickup_parcel_left"}
+ALERTS = {"forced_door": ("forced_door", "c1_out"), "door_left_open": ("door_left_open", "c1_in"),
+          "tilt": ("tamper", None)}
+DEVICES = ("node", "gateway", "camera", "liveness_service", "bridge")
+NOT_BUILT = {"pickup_face_ok", "pickup_liveness_fail", "enrol_pi_ok", "enrol_pi_failed"}
+
+
+def delay():
+    return random.uniform(0.5, 2.0)
+
+
+async def _ack(door, state, request_id=None, ok=True, reason=None):
+    locks[door] = state if ok else locks[door]
+    await bus.publish("locker/node/ack", {"request_id": request_id, "door": door, "state": locks[door],
+                                          "ok": ok, "reason": reason})
+
+
+async def _door(door, is_closed):
+    closed[door] = is_closed
+    await bus.publish("locker/node/door", {"door": door, "closed": is_closed})
+
+
+async def _play(door, request_id):
+    c, outside = int(door[1]), door.endswith("_out")
+    other = f"c{c}_{'in' if outside else 'out'}"
+    await asyncio.sleep(delay())
+    if SCENARIO == "interlock_refused" or not closed[other] or locks[other] != "locked":
+        await _ack(door, "locked", request_id, ok=False, reason="interlock")
+        await bus.publish("locker/alert/interlock_fault", {"type": "interlock_fault", "door": door,
+                                                           "detail": "interlock refused unlock"})
+        return
+    await _ack(door, "unlocked", request_id)
+    if SCENARIO == "drop_door_not_opened":
+        await asyncio.sleep(min(settings.TTL_S, 5))   # shortened ttl so the timeout is visible
+        return await _ack(door, "locked")
+    await asyncio.sleep(delay())
+    await _door(door, False)
+    await asyncio.sleep(delay())
+    if outside and SCENARIO != "drop_no_weight":
+        weight[c] = round(random.uniform(300, 1500), 1)
+    if not outside and SCENARIO != "pickup_parcel_left":
+        weight[c] = 0.0
+    await asyncio.sleep(delay())
+    await _door(door, True)
+    await _ack(door, "locked")
+
+
+async def on_cmd(_topic, m):
+    if m.get("cmd") == "unlock":
+        asyncio.create_task(_play(m["door"], m["request_id"]))
+    elif m.get("cmd") == "lock":
+        await _ack(m["door"], "locked", m["request_id"])
+
+
+async def _send_telemetry():
+    jitter = {c: (w + random.uniform(-0.5, 0.5) if w else random.uniform(0, 0.4)) for c, w in weight.items()}
+    await bus.publish("locker/node/telemetry", {
+        "weight_g": {str(c): round(w, 1) for c, w in jitter.items()}, "doors": dict(closed),
+        "locks": dict(locks), "tilt_deg": tilt, "shake": False})
+
+
+async def telemetry():
+    while True:
+        await _send_telemetry()
+        await asyncio.sleep(1)
+
+
+async def set_scenario(name: str):
+    global SCENARIO, tilt
+    if name in NOT_BUILT:
+        raise ApiError(501, "not_built", f"'{name}' needs the face pickup/enrol path in the bridge, not built yet.")
+    if name in FLOWS:
+        SCENARIO = name
+        if name == "locker_full":
+            weight.update({1: 900.0, 2: 900.0})   # both read occupied, so the bridge finds no free compartment
+        else:
+            await _restore_weights()
+        await _send_telemetry()   # the bridge sees the new weights before the next request
+        return {"scenario": name}
+    if name in ALERTS:
+        t, door = ALERTS[name]
+        if name == "tilt":
+            tilt = 35.0
+        await bus.publish(f"locker/alert/{t}", {"type": t, "door": door, "detail": f"mock {name}"})
+        return {"alert": t}
+    if name == "pickup_face_fail_x3":
+        for n in (1, 2, 3):
+            await bus.publish("locker/gateway/face", {"attempt_id": str(uuid.uuid4()), "attempt": n, "compared": 1,
+                                                      "best_user_id": None, "score": 0.31, "match": False,
+                                                      "liveness": {"result": "skipped"}, "final": n == 3})
+        await bus.publish("locker/alert/face_failures", {"type": "face_failures", "door": None,
+                                                         "detail": "3 failed attempts, use the link"})
+        return {"face_attempts": 3}
+    if name == "enrol_phone_failed":
+        SCENARIO = name
+        return {"scenario": name}
+    if name.startswith("device_down:") and name.split(":")[1] in DEVICES:
+        dev = name.split(":")[1]
+        if dev in ("node", "gateway"):
+            await bus.publish(f"locker/{dev}/status", {"online": False}, retain=True)
+        else:
+            await db.execute("UPDATE device_status SET online = false, last_seen = now() - interval '5 minutes' "
+                             "WHERE device = $1", dev)
+        return {"down": dev}
+    if name == "devices_up":
+        await _status()
+        return {"up": True}
+    raise ApiError(404, "unknown_scenario", f"Unknown scenario '{name}'.")
+
+
+async def _restore_weights():
+    rows = await db.fetch("SELECT id FROM compartments WHERE state IN ('stored', 'fault')")
+    held = {r["id"] for r in rows}
+    for c in weight:
+        weight[c] = 850.0 if c in held else 0.0
+
+
+async def _status():
+    await bus.publish("locker/node/status", {"online": True, "fw": "mock"}, retain=True)
+    await bus.publish("locker/gateway/status", {"online": True, "fw": "mock", "camera": "ok",
+                                                "liveness_service": "ok"}, retain=True)
+
+
+async def start() -> list[asyncio.Task]:
+    await bus.subscribe("locker/node/cmd", on_cmd)
+    await _restore_weights()
+    await _status()
+    return [asyncio.create_task(telemetry())]
