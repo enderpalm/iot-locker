@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from app import bus, db, settings
 from app.auth import new_token
-from app.notify import alert_card, channel, device_card, freed_card, notify, stored_card
+from app.notify import alert_buttons, alert_card, channel, device_card, freed_card, notify, stored_card
 
 log = logging.getLogger("bridge")
 
@@ -320,8 +320,8 @@ async def _collected(job: Job):
 async def on_status(topic, m):
     dev = topic.split("/")[1]   # node | gateway
     was = await db.fetchval("SELECT online FROM device_status WHERE device = $1", dev)
-    if was and not m.get("online"):
-        channel("alert", device_card(dev, False))
+    if was is not None and was != bool(m.get("online")):   # None = first report: no card
+        channel("alert", device_card(dev, bool(m.get("online"))))
     await db.execute("UPDATE device_status SET online = $2, last_seen = now(), detail = $3 WHERE device = $1",
                      dev, bool(m.get("online")), m)
     if dev == "gateway":
@@ -333,9 +333,9 @@ async def on_status(topic, m):
 
 async def on_alert(topic, m):
     try:
-        await db.execute("INSERT INTO alerts (type, door, detail) VALUES ($1, $2, $3)",
-                         topic.split("/")[2], m.get("door"), m.get("detail"))
-        channel("alert", alert_card({**m, "type": topic.split("/")[2]}))
+        aid = await db.fetchval("INSERT INTO alerts (type, door, detail) VALUES ($1, $2, $3) RETURNING id",
+                                topic.split("/")[2], m.get("door"), m.get("detail"))
+        channel("alert", alert_card({**m, "type": topic.split("/")[2]}), alert_buttons(aid))
     except Exception:
         log.exception("bad alert %s", m)
 

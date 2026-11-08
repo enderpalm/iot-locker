@@ -46,3 +46,32 @@ def test_channel_post_retries_after_rate_limit(monkeypatch):
         await asyncio.gather(*notify._tasks)
     asyncio.run(run())
     assert sent == [("/api/channels/42/messages", "Bot t", "x")] * 2   # 429 once, then sent
+
+
+def test_bot_cards_and_presence(monkeypatch):
+    from app import settings
+    from app.notify import AMBER, GREEN, alert_buttons, overdue_card, presence, status_card, summary_card
+
+    monkeypatch.setattr(settings, "FRONTEND_URL", "http://localhost:5173")
+    assert [b["custom_id"] for b in alert_buttons(5)[0]["components"]] == ["ack:5"]   # no link to a local site
+    monkeypatch.setattr(settings, "FRONTEND_URL", "https://vault.example")
+    assert alert_buttons(5)[0]["components"][1]["url"] == "https://vault.example/admin/alerts"
+
+    counts = {"waiting_for_courier": 1, "stored": 1, "overdue": 0, "open_alerts": 0}
+    s = status_card([{"compartment": 1, "state": "free", "order_id": None},
+                     {"compartment": 2, "state": "stored", "order_id": 7}],
+                    [{"name": "Bridge", "status": "ok"}], counts)
+    assert s["color"] == GREEN and s["fields"][1]["value"] == "📦 Holding order #7"
+    assert status_card([], [{"name": "Bridge", "status": "ok"}], counts | {"open_alerts": 2})["color"] == AMBER
+
+    assert overdue_card([])["description"] == "Nothing overdue 🎉"
+    o = overdue_card([{"id": i, "compartment": 1, "hours_waiting": 30} for i in range(12)])
+    assert o["title"] == "⏰ Overdue parcels (12)" and o["description"].endswith("…and 2 more on the admin page")
+    assert "**#0** · compartment 1 · waiting 1 d 6 h" in o["description"]
+
+    sm = summary_card({"delivered": 3, "picked_up": 2, "taken_out": 0, "avg_secs": None, "overdue": 1, "alerts": 0})
+    assert {"name": "Average time inside", "value": "-", "inline": True} in sm["fields"]
+
+    assert presence(1, 2, 0)["activities"][0]["name"] == "1/2 compartments free"
+    p = presence(2, 2, 1)
+    assert p["status"] == "dnd" and p["activities"][0]["name"] == "1 open alert"

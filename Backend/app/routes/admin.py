@@ -343,10 +343,11 @@ async def health(_a: Admin):
         if dev in ("camera", "liveness_service") and s == "ok" and gw and not gw["online"]:
             s = "down"
         out.append({"name": name, "status": s, "last_seen": r["last_seen"], "detail": r["detail"], "guide_id": dev})
-    # ponytail: only checks the bot token is set, not that Discord accepts it.
-    out.append({"name": "Discord bot", "status": "ok" if settings.DISCORD_BOT_TOKEN else "degraded",
-                "last_seen": None, "detail": {} if settings.DISCORD_BOT_TOKEN else {"reason": "not_configured"},
-                "guide_id": "discord_bot"})
+    from app import discord_bot   # late import: discord_bot reads this module's endpoints
+    bot = "ok" if discord_bot.connected else "degraded"
+    out.append({"name": "Discord bot", "status": bot, "last_seen": None, "guide_id": "discord_bot",
+                "detail": {} if bot == "ok" else
+                {"reason": "not_connected" if settings.DISCORD_BOT_TOKEN else "not_configured"}})
     return {"items": out}
 
 

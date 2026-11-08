@@ -84,7 +84,8 @@ app/
   bridge.py      the locker state machine (run on its own with: python -m app.bridge)
   jobs.py        every-minute job: late/overdue marks, code expiry, ending bans
   auth.py        Discord login, JWT tokens, roles, rate limit
-  notify.py      in-app notifications and Discord DMs
+  notify.py      in-app notifications, Discord DMs and channel cards
+  discord_bot.py Discord gateway: online status, /status and /overdue, alert Acknowledge button
   bus.py         MQTT publish/subscribe
   sse.py         live updates to the browser
   db.py          database connection helpers
@@ -105,9 +106,10 @@ schema.sql       database tables, applied when the db container is created
 - `FRONTEND_URL` is where the website runs. It's used for CORS and login redirects.
 - `API_URL` is this server's public address. Discord sends people back to `API_URL/api/auth/discord/callback`.
 - `DISCORD_*` and `SUPERADMIN_DISCORD_ID` come from the Discord developer portal and your own Discord user ID.
-- `DISCORD_LOG_CHANNEL_ID` and `DISCORD_ALERT_CHANNEL_ID` are server channels the bot posts to (Developer Mode on, right-click the channel, Copy Channel ID). The bot needs View Channel and Send Messages there. Empty turns a channel off.
-  - Log: a compartment becoming occupied (parcel delivered) and freed (picked up or taken out by an admin), with how long the parcel was inside.
-  - Alerts: security alerts (forced door, tamper, wrong codes, ...) and the node, gateway or bridge going offline.
+- `DISCORD_LOG_CHANNEL_ID` and `DISCORD_ALERT_CHANNEL_ID` are server channels the bot posts to (Developer Mode on, right-click the channel, Copy Channel ID). The bot needs View Channel, Send Messages and Embed Links there. Empty turns a channel off. All messages are cards (embeds).
+  - Log: a compartment becoming occupied (parcel delivered) and freed (picked up or taken out by an admin), with how long the parcel was inside, plus a daily summary at `SUMMARY_HOUR` in `LOCKER_TZ`.
+  - Alerts: security alerts (forced door, tamper, wrong codes, ...) with an Acknowledge button, and the node, gateway or bridge going offline and coming back. Only a locker admin whose Discord account is linked can acknowledge; others get a private "admins only" reply.
+  - With a bot token, the API stays connected to Discord (`app/discord_bot.py`): the bot shows online with a "Watching 1/2 compartments free" status (red while alerts are open), and answers `/status` and `/overdue`. Discord shows these commands only to members with Manage Server; change that in Server Settings > Integrations. Run one API per bot token: two connected APIs both answer every command.
   - Test both from the admin Health page ("Test Discord", `POST /api/admin/discord/test`).
   - Messages use order and user numbers only, never names.
 - Tuning knobs such as `TTL_S` (seconds a door stays unlocked) and `PRESENT_G` (grams that count as "a parcel is there") can be changed without touching code. Real scales and doors may need them adjusted.
@@ -166,7 +168,7 @@ To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` bl
 - [x] Admin endpoints (`app/routes/admin.py`): overview, orders and overdue, takeout, users (role, warning, timeout, delete), Pi-camera face capture, alerts, invites, health, and `/api/events/admin`.
 - [ ] Face pickup in the bridge. It currently logs gateway face results but never unlocks on a match. The mock scenarios `pickup_face_ok` and `pickup_liveness_fail` return 501 until this is built.
 - [ ] Pi-camera enrolment: the API, bridge and mock are done (`gateway/enrol/cmd capture`). The real gateway doesn't handle `capture` yet, and the bridge doesn't refuse while the camera is busy with a pickup.
-- [ ] Health: the Discord bot shows `ok` whenever a token is set, without checking that Discord accepts it. Device status changes aren't pushed on `/api/events/admin` yet, so the health page has to re-fetch.
+- [ ] Health: Device status changes aren't pushed on `/api/events/admin` yet, so the health page has to re-fetch.
 - [ ] Discord channel posts have no queue: a burst past Discord's rate limit loses messages after 3 tries. A stopped bridge is noticed by the API's minute job, so the alert can take up to 90 s.
 - [ ] Grafana dashboards for the sensor history.
 - [ ] The face model and camera on the Pi (see the `Gateway` branch). The gateway's MQTT and enrolment plumbing works, but `embed()` is a stub.

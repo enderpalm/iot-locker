@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from app import bus, db, jobs, notify, settings, sse
+from app import bus, db, discord_bot, jobs, notify, settings, sse
 from app.auth import ApiError
 from app.auth import router as auth_router
 from app.routes import admin, courier, invite, me, orders
@@ -51,8 +51,11 @@ async def lifespan(_app):
     await bus.subscribe("locker/alert/#", relay)
     listener = await notify.listen()
     tick = asyncio.create_task(jobs.loop())
+    bot = asyncio.create_task(discord_bot.run()) if settings.DISCORD_BOT_TOKEN else None
     yield
     tick.cancel()
+    if bot:
+        bot.cancel()
     if mqtt:
         mqtt.cancel()
     await notify.unlisten(listener)

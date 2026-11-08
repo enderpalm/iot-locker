@@ -19,6 +19,8 @@ DISCORD_BOT_TOKEN = e("DISCORD_BOT_TOKEN", "")
 SUPERADMIN_DISCORD_ID = e("SUPERADMIN_DISCORD_ID", "")
 DISCORD_LOG_CHANNEL_ID = e("DISCORD_LOG_CHANNEL_ID", "")      # status and activity log (IDs only, no names)
 DISCORD_ALERT_CHANNEL_ID = e("DISCORD_ALERT_CHANNEL_ID", "")  # security alerts and devices going down
+LOCKER_TZ = e("LOCKER_TZ", "Asia/Bangkok")   # any Postgres time zone name; used for the daily summary
+SUMMARY_HOUR = int(e("SUMMARY_HOUR", "21"))   # local hour of the daily summary in the log channel
 
 MQTT_HOST = e("MQTT_HOST", "localhost")
 MQTT_PORT = int(e("MQTT_PORT", "1883"))

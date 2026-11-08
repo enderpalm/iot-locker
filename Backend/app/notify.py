@@ -73,6 +73,57 @@ def device_card(dev: str, online: bool) -> dict:
             "color": GREEN if online else RED}
 
 
+def alert_buttons(alert_id: int) -> list[dict]:
+    """Acknowledge button, plus a link to the alerts page when the site is public (Discord refuses bad URLs)."""
+    row = [{"type": 2, "style": 3, "label": "Acknowledge", "emoji": {"name": "✅"}, "custom_id": f"ack:{alert_id}"}]
+    if settings.FRONTEND_URL.startswith("https://"):
+        row.append({"type": 2, "style": 5, "label": "Open admin page", "url": f"{settings.FRONTEND_URL}/admin/alerts"})
+    return [{"type": 1, "components": row}]
+
+
+DOT = {"ok": "🟢", "degraded": "🟡", "down": "🔴"}
+COMP = {"free": "🟢 Free", "stored": "📦 Holding order #{}", "unlocked_outside": "🔓 Courier loading order #{}",
+        "open_inside": "🔓 Being picked up, order #{}", "fault": "⚠️ Fault"}
+
+
+def status_card(compartments: list[dict], health: list[dict], counts: dict) -> dict:
+    """/status: compartments, devices and order counts in one card."""
+    worst = "down" if any(h["status"] == "down" for h in health) else \
+        "degraded" if any(h["status"] == "degraded" for h in health) or counts["open_alerts"] else "ok"
+    return {"title": "📊 Locker status", "color": {"ok": GREEN, "degraded": AMBER, "down": RED}[worst],
+            "fields": [*(_field(f"Compartment {c['compartment']}", COMP.get(c["state"], c["state"]).format(c["order_id"]))
+                         for c in compartments),
+                       {"name": "Devices", "value": "\n".join(f"{DOT.get(h['status'], '⚪')} {h['name']}" for h in health)
+                        or "-", "inline": False},
+                       _field("Waiting for courier", counts["waiting_for_courier"]), _field("Stored", counts["stored"]),
+                       _field("Overdue", counts["overdue"]), _field("Open alerts", counts["open_alerts"])]}
+
+
+def overdue_card(orders: list[dict]) -> dict:
+    if not orders:
+        return {"title": "⏰ Overdue parcels", "description": "Nothing overdue 🎉", "color": GREEN}
+    lines = [f"**#{o['id']}** · compartment {o['compartment']} · waiting {duration(float(o['hours_waiting']) * 3600)}"
+             for o in orders[:10]]
+    more = f"\n…and {len(orders) - 10} more on the admin page" if len(orders) > 10 else ""
+    return {"title": f"⏰ Overdue parcels ({len(orders)})", "description": "\n".join(lines) + more, "color": AMBER}
+
+
+def summary_card(s: dict) -> dict:
+    """Daily log-channel summary of the last 24 hours."""
+    avg = duration(float(s["avg_secs"])) if s["avg_secs"] is not None else "-"
+    return {"title": "🗓️ Daily summary", "description": "The last 24 hours", "color": BLURPLE,
+            "fields": [_field("Delivered", s["delivered"]), _field("Picked up", s["picked_up"]),
+                       _field("Taken out by admin", s["taken_out"]), _field("Average time inside", avg),
+                       _field("Overdue now", s["overdue"]), _field("Alerts", s["alerts"])]}
+
+
+def presence(free: int, total: int, open_alerts: int) -> dict:
+    """Bot status line: red (do not disturb) while alerts are open."""
+    name = f"{open_alerts} open alert{'s' * (open_alerts != 1)}" if open_alerts else f"{free}/{total} compartments free"
+    return {"since": None, "afk": False, "status": "dnd" if open_alerts else "online",
+            "activities": [{"name": name, "type": 3}]}   # 3 = "Watching …"
+
+
 def dm_card(title: str, body: str | None, link: str | None) -> dict:
     card = {"title": title[:256], "color": BLURPLE}
     if link:
@@ -82,12 +133,12 @@ def dm_card(title: str, body: str | None, link: str | None) -> dict:
     return card
 
 
-def channel(kind: str, card: dict):
+def channel(kind: str, card: dict, components: list | None = None):
     """Post to the log or alert channel. Detached and best effort: Discord never blocks a door action.
     ponytail: no queue, a burst past Discord's rate limit loses messages after 3 tries."""
     cid = {"log": settings.DISCORD_LOG_CHANNEL_ID, "alert": settings.DISCORD_ALERT_CHANNEL_ID}[kind]
     if settings.DISCORD_BOT_TOKEN and cid:
-        t = asyncio.create_task(_post(cid, card))
+        t = asyncio.create_task(_post(cid, card, components))
         _tasks.add(t)
         t.add_done_callback(_tasks.discard)
 
@@ -100,25 +151,27 @@ async def send_test() -> dict[str, str]:
             out[kind] = "not_configured"
             continue
         err = await _post(cid, {"title": "✅ Test card", "color": GREEN,
-                                "description": f"Sent from the locker admin page: the {kind} channel works."})
+                                "description": f"Sent from the locker admin page: the {kind} channel works."},
+                          alert_buttons(0) if kind == "alert" else None)   # alert 0 doesn't exist: safe to click
         out[kind] = "sent" if err is None else f"failed: {err}"
     return out
 
 
-def _message(card: dict) -> dict:
+def _message(card: dict, components: list | None = None) -> dict:
     """Discord shows the timestamp in each reader's own time zone."""
     stamp = datetime.now(timezone.utc).isoformat()
-    return {"embeds": [{**card, "timestamp": stamp}], "allowed_mentions": {"parse": []}}
+    return {"embeds": [{**card, "timestamp": stamp}], "allowed_mentions": {"parse": []},
+            **({"components": components} if components else {})}
 
 
-async def _post(channel_id: str, card: dict) -> str | None:
+async def _post(channel_id: str, card: dict, components: list | None = None) -> str | None:
     """Returns None when sent, else the last error. Needs the bot's Embed Links permission in the channel."""
     err = "rate limited"
     headers = {"Authorization": f"Bot {settings.DISCORD_BOT_TOKEN}"}
     for attempt in range(3):
         try:
             async with httpx.AsyncClient(base_url="https://discord.com/api", headers=headers, timeout=10) as h:
-                r = await h.post(f"/channels/{channel_id}/messages", json=_message(card))
+                r = await h.post(f"/channels/{channel_id}/messages", json=_message(card, components))
             if r.status_code == 429:
                 await asyncio.sleep(float(r.json().get("retry_after", 2)))
                 continue

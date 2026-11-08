@@ -3,7 +3,7 @@ import asyncio
 import logging
 
 from app import db, settings, sse
-from app.notify import channel, device_card, notify
+from app.notify import channel, device_card, notify, summary_card
 
 _bridge_up: bool | None = None   # last heartbeat state, to post only on a change
 
@@ -38,9 +38,31 @@ async def check_bridge():
     global _bridge_up
     up = await db.fetchval("SELECT online AND last_seen > now() - interval '30 seconds' "
                            "FROM device_status WHERE device = 'bridge'")
-    if _bridge_up and up is False:
-        channel("alert", device_card("bridge", False))
+    if _bridge_up is not None and up is not None and up != _bridge_up:
+        channel("alert", device_card("bridge", up))
     _bridge_up = up
+
+
+_summary_day = None   # ponytail: in memory, so a restart during SUMMARY_HOUR posts that day's summary twice
+
+
+async def daily_summary():
+    """Once a day at SUMMARY_HOUR (LOCKER_TZ, Postgres knows the zones): last 24 hours to the log channel."""
+    global _summary_day
+    t = await db.fetchrow("SELECT (now() AT TIME ZONE $1)::date AS day, extract(hour FROM now() AT TIME ZONE $1)::int "
+                          "AS hour", settings.LOCKER_TZ)
+    day, hour = t["day"], t["hour"]
+    if hour != settings.SUMMARY_HOUR or day == _summary_day:
+        return
+    _summary_day = day
+    s = await db.fetchrow(
+        "SELECT count(*) FILTER (WHERE stored_at > now() - interval '1 day') AS delivered, "
+        "count(*) FILTER (WHERE status = 'collected' AND collected_at > now() - interval '1 day') AS picked_up, "
+        "count(*) FILTER (WHERE status = 'removed_by_admin' AND collected_at > now() - interval '1 day') AS taken_out, "
+        "avg(extract(epoch FROM collected_at - stored_at)) FILTER (WHERE collected_at > now() - interval '1 day') "
+        "AS avg_secs, count(*) FILTER (WHERE status = 'stored' AND overdue_at IS NOT NULL) AS overdue, "
+        "(SELECT count(*) FROM alerts WHERE created_at > now() - interval '1 day') AS alerts FROM orders")
+    channel("log", summary_card(s))
 
 
 async def loop():
@@ -48,6 +70,7 @@ async def loop():
         try:
             await run_once()
             await check_bridge()
+            await daily_summary()
         except Exception:
             log.exception("minute job failed")
         await asyncio.sleep(60)
