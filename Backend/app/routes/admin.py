@@ -43,6 +43,16 @@ def health_status(online: bool, last_seen: datetime | None, now: datetime, stale
     return "ok"
 
 
+_captures: dict[str, dict] = {}   # request_id -> latest enrol progress, for a browser that connects late
+
+
+def capture_progress(m: dict):
+    """Called by main.relay for locker/event/enrol."""
+    _captures[m.get("request_id")] = m
+    while len(_captures) > 50:
+        _captures.pop(next(iter(_captures)))
+
+
 # ---- helpers -------------------------------------------------------------------
 async def _audit(type: str, actor: dict, order_id: int | None = None, **detail):
     await db.execute("INSERT INTO events (type, order_id, actor_id, detail) VALUES ($1, $2, $3, $4)",
@@ -215,9 +225,12 @@ async def face_capture(user_id: int, a: Admin):
 @router.get("/admin/users/{user_id}/face/capture/{request_id}/events", response_class=EventSourceResponse)
 async def face_capture_events(user_id: int, request_id: str, _a: Admin):
     """SSE: `capturing` (step n of 5, hint), then `done` or `failed`. Subscribe right after POST capture."""
+    last = _captures.get(request_id)
+    first = (last.get("state") or "capturing", last) if last else None
     try:
         async with asyncio.timeout(CAPTURE_WAIT_S):
-            async for ev in sse.stream(f"enrol:{request_id}", until=lambda e, _d: e in ("done", "failed")):
+            async for ev in sse.stream(f"enrol:{request_id}", until=lambda e, _d: e in ("done", "failed"),
+                                       first=first):
                 yield ev
     except TimeoutError:
         yield ServerSentEvent(event="failed", data={"request_id": request_id, "reason": "timeout"})
@@ -261,7 +274,8 @@ async def create_invite(a: Admin):
 async def list_invites(_a: Admin):
     # The raw token is never stored, so a lost link can't be shown again: revoke it and make a new one.
     return {"items": await db.fetch(
-        "SELECT i.id, i.created_by, i.created_at, i.expires_at, i.used_at, i.used_by, i.revoked_at, "
+        "SELECT i.id, i.created_by, (SELECT coalesce(first_name, display_name) FROM users u WHERE u.id = i.created_by) "
+        "AS created_by_name, i.created_at, i.expires_at, i.used_at, i.used_by, i.revoked_at, "
         "CASE WHEN i.used_at IS NOT NULL THEN 'used' WHEN i.revoked_at IS NOT NULL THEN 'revoked' "
         "WHEN i.expires_at < now() THEN 'expired' ELSE 'open' END AS state "
         "FROM invites i ORDER BY i.created_at DESC LIMIT 100")}
@@ -278,6 +292,28 @@ async def revoke_invite(invite_id: int, _a: Admin):
 async def discord_test(_a: Admin):
     """Health page button: {log, alert}: sent | not_configured | failed: <reason>."""
     return await send_test()
+
+
+class WipeIn(BaseModel):
+    confirm: Literal["WIPE"]
+
+
+@router.post("/admin/wipe")
+async def wipe(body: WipeIn, a: Annotated[dict, Depends(require("superadmin"))]):
+    """Test cleanup: erase everything except the user accounts. Mock mode only: on a real locker the
+    compartments may hold real parcels, and the sensors would no longer match the database."""
+    if not settings.MOCK_MODE:
+        raise ApiError(403, "wipe_disabled", "Wiping is only available while the locker is simulated.")
+    async with db.pool.acquire() as c, c.transaction():
+        await c.execute("UPDATE compartments SET state = 'free', order_id = NULL, updated_at = now()")
+        for t in ("drop_sessions", "code_attempts", "face_attempts", "notifications", "warnings", "bans", "alerts",
+                  "invites", "orders"):
+            await c.execute(f"DELETE FROM {t}")
+        await c.execute("TRUNCATE events, telemetry_weight, telemetry_doors, telemetry_env")
+        await c.execute("UPDATE users SET status = 'active', banned_until = NULL, ban_reason = NULL")
+    await _request("admin.wipe", admin_id=a["id"])
+    sse.push("admin", "wiped", {})
+    return {"ok": True}
 
 
 # ---- health and live events --------------------------------------------------------

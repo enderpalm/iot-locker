@@ -21,7 +21,7 @@ Commands marked **[VM]** run in the VM's terminal (Lightsail â†’ your instance â
 
 - An AWS account with Lightsail available, and about $12 a month of credit for the 2 GB plan.
 - A GitHub account that can read the private repo `enderpalm/iot-locker`.
-- **Mock mode warning:** anyone who finds the address can sign in as any demo user, including the superadmin. That is fine for fake data. Never put real people's data in a mock-mode deployment.
+- **Mock mode with `MOCK_SEED=1`:** anyone who finds the address can sign in as any demo user, including the superadmin. That is fine for fake data. Without `MOCK_SEED` (the setup this guide ends with) people sign in with Discord, but the locker is still simulated: don't rely on it for real parcels.
 
 ## 2. Create the VM
 
@@ -76,10 +76,11 @@ sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|; \
         s|^DB_PASSWORD=.*|DB_PASSWORD=$(openssl rand -hex 16)|; \
         s|^DOMAIN=.*|DOMAIN=$IP.sslip.io|; \
         s|^API_URL=.*|API_URL=https://$IP.sslip.io|" .env
-grep -E "MOCK_MODE|DOMAIN|API_URL|FRONTEND_URL" .env
+sed -i '/^MOCK_SEED=/d' .env      # no demo users: people sign in with Discord (see below)
+grep -E "MOCK_MODE|MOCK_SEED|DOMAIN|API_URL|FRONTEND_URL" .env
 ```
 
-`DOMAIN` and `API_URL` should show your IP with dashes, for example `203-0-113-7.sslip.io` (that name always points at `203.0.113.7`, so you need no domain of your own). `MOCK_MODE=1` is already set.
+`DOMAIN` and `API_URL` should show your IP with dashes, for example `203-0-113-7.sslip.io` (that name always points at `203.0.113.7`, so you need no domain of your own). `MOCK_MODE=1` is already set. The command above also removes `MOCK_SEED=1` (from the example), so no demo users or no-Discord login are created and real people sign in with Discord. That means you must set `SUPERADMIN_DISCORD_ID` (below), or nobody can sign in as an admin. Already started with demo data? Remove `MOCK_SEED` from `.env`, then reset the database as in section 6.
 
 Other settings in `.env`:
 

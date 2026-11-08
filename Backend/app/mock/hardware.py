@@ -120,6 +120,16 @@ async def telemetry():
         await asyncio.sleep(1)
 
 
+def scenario_names() -> list[str]:
+    return sorted((FLOWS | set(ALERTS) | {"pickup_face_fail_x3", "enrol_phone_failed", "enrol_pi_failed",
+                                          "enrol_pi_ok", "devices_up"} | {f"device_down:{d}" for d in DEVICES}))
+
+
+async def on_compartment(_topic, m):
+    if m.get("state") == "free":   # emptied (collected, or wiped by the superadmin): nothing left on the scale
+        weight[m["compartment"]] = 0.0
+
+
 async def set_scenario(name: str):
     global SCENARIO, tilt
     if name in NOT_BUILT:
@@ -179,6 +189,7 @@ async def _status():
 async def start() -> list[asyncio.Task]:
     await bus.subscribe("locker/node/cmd", on_cmd)
     await bus.subscribe("locker/gateway/enrol/cmd", on_enrol_cmd)
+    await bus.subscribe("locker/event/compartment", on_compartment)
     await _restore_weights()
     await _status()
     return [asyncio.create_task(telemetry())]

@@ -3,6 +3,9 @@ import os
 e = os.environ.get
 
 MOCK_MODE = e("MOCK_MODE") == "1"
+# With MOCK_MODE: 1 = also insert demo users/orders and allow the no-Discord dev login (local dev, smoke test).
+# 0 = fake locker only: real accounts through Discord, and the mock tools need a superadmin.
+MOCK_SEED = e("MOCK_SEED") == "1"
 DATABASE_URL = e("DATABASE_URL", "postgresql://vault:vault@localhost:5432/vault")
 JWT_SECRET = e("JWT_SECRET", "dev-only-change-me")
 JWT_HOURS = 8

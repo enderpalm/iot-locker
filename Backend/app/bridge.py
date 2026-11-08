@@ -154,6 +154,12 @@ async def on_request(_topic, m):
         job.session_id = str(m.get("admin_id")) if kind == "takeout" else None
         await _unlock(job)
 
+    elif t == "admin.wipe":   # the API already emptied the tables; drop what only the bridge remembers
+        S.jobs.clear()
+        for c in (1, 2):
+            await _set_comp(c, "free", None)
+        await publish_waiting()
+        await _log("admin.wipe", actor_id=m.get("admin_id"))
     elif t == "alert.bad_codes":
         await bus.publish("locker/alert/bad_codes", {"type": "bad_codes", "door": None,
                                                      "detail": m.get("detail", "3 wrong codes")})

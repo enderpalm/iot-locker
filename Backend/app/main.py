@@ -28,6 +28,7 @@ async def relay(topic: str, m: dict):
         sse.push(f"user:{m['user_id']}", "order_status", m)
         sse.push("admin", "order", m)
     elif kind == "enrol":
+        admin.capture_progress(m)
         if m.get("state") == "done" and m.get("stored") and m.get("user_id"):
             # Phone: sending photos is the consent step. Pi camera: the admin confirms consent at the desk.
             await db.execute("UPDATE users SET face_enrolled = true, consent_at = coalesce(consent_at, now()) "
@@ -90,7 +91,7 @@ async def _http(_r, e: HTTPException):
 
 @app.get("/api/health/mode")
 async def mode():
-    return {"mock": settings.MOCK_MODE}
+    return {"mock": settings.MOCK_MODE, "demo": settings.MOCK_MODE and settings.MOCK_SEED}
 
 
 for r in (auth_router, admin.router, me.router, orders.router, courier.router, invite.router):

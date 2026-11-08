@@ -12,12 +12,17 @@ def push(channel: str, event: str, data: dict):
         q.put_nowait((event, data))
 
 
-async def stream(*channels: str, until=None):
-    """Yield ServerSentEvents from the channels. `until(event, data)` -> True ends the stream."""
+async def stream(*channels: str, until=None, first=None):
+    """Yield ServerSentEvents from the channels. `until(event, data)` -> True ends the stream.
+    `first` = (event, data) to send straight after subscribing, for a client that connected late."""
     q = asyncio.Queue()
     for c in channels:
         _subs[c].add(q)
     try:
+        if first:
+            yield ServerSentEvent(event=first[0], data=first[1])
+            if until and until(*first):
+                return
         while True:
             event, data = await q.get()
             yield ServerSentEvent(event=event, data=data)

@@ -40,7 +40,7 @@ def drop(code):
     return events(f"/drop/{r.json()['session_id']}/events", {"stored", "timeout", "full", "error"})
 
 
-assert c.get("/health/mode").json() == {"mock": True}
+assert c.get("/health/mode").json() == {"mock": True, "demo": True}
 alice = login("recipient", "alice")
 assert c.get("/me", headers=alice).json()["first_name"] == "Alice"
 
@@ -173,8 +173,22 @@ assert 6 not in {u["id"] for u in c.get("/admin/users", headers=admin).json()["i
 c.post("/mock/advance", json={"hours": 25}).raise_for_status()
 assert c.get("/orders/1", headers=alice).json()["status"] == "expired"
 
+# wipe: superadmin only, needs the word, erases everything except the users and leaves a working locker
+n_users = len(c.get("/admin/users", headers=admin).json()["items"])
+assert c.post("/admin/wipe", json={"confirm": "WIPE"}, headers=admin).status_code == 403
+assert c.post("/admin/wipe", json={"confirm": "yes"}, headers=sup).status_code == 422
+assert c.post("/admin/wipe", json={"confirm": "WIPE"}, headers=sup).json() == {"ok": True}
+assert c.get("/admin/orders", headers=admin).json()["items"] == []
+assert c.get("/admin/alerts", headers=admin).json()["items"] == []
+assert c.get("/admin/invites", headers=admin).json()["items"] == []
+assert [x["state"] for x in c.get("/admin/overview", headers=admin).json()["compartments"]] == ["free", "free"]
+after = c.get("/admin/users", headers=admin).json()["items"]
+assert len(after) == n_users and all(u["status"] == "active" and u["warning_count"] == 0 for u in after), after
+o5 = c.post("/orders", json={"delivery_app": "Grab"}, headers=alice).json()
+assert drop(o5["code"])[-1][0] == "stored"   # the fake scales were emptied too
+
 # courier lockout: last, because it locks this IP
-codes = [f"{i:03d}" for i in range(1000) if f"{i:03d}" not in (o3["code"], o4.json()["code"])][:3]
+codes = [f"{i:03d}" for i in range(1000) if f"{i:03d}" not in (o3["code"], o4.json()["code"], o5["code"])][:3]
 key = secrets.token_hex(8)
 rs = [c.post("/drop/lookup", json={"code": x, "session_key": key}) for x in codes]
 assert [r.status_code for r in rs] == [400, 400, 423], [r.text for r in rs]

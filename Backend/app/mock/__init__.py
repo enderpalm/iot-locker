@@ -6,16 +6,16 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from app import bridge, bus, db, jobs
-from app.auth import ApiError, make_jwt, user_jwt
+from app import bridge, bus, db, jobs, settings
+from app.auth import ApiError, make_jwt, require, user_jwt
 from app.mock import hardware
 
 BANNER = """
 ############################################################
-#  MOCK MODE: fake locker hardware, seeded data, dev login  #
+#  MOCK MODE: fake locker hardware                          #
 #  Never run this on the real locker.                       #
 ############################################################"""
 
@@ -37,7 +37,9 @@ class InProcessBus:
             await bus.dispatch(topic, payload)
 
 
-router = APIRouter(prefix="/api/mock")
+router = APIRouter(prefix="/api/mock")   # dev login: only with MOCK_SEED=1
+# Scenarios and time travel change the state for everyone, so without the demo seed (real accounts) only a superadmin may use them.
+tools = APIRouter(prefix="/api/mock", dependencies=[] if settings.MOCK_SEED else [Depends(require("superadmin"))])
 
 
 class LoginIn(BaseModel):
@@ -64,12 +66,17 @@ class ScenarioIn(BaseModel):
     name: str
 
 
-@router.post("/scenario")
+@tools.get("/scenarios")
+async def scenarios():
+    return {"items": hardware.scenario_names(), "current": hardware.SCENARIO}
+
+
+@tools.post("/scenario")
 async def scenario(body: ScenarioIn):
     return await hardware.set_scenario(body.name)
 
 
-@router.post("/step")
+@tools.post("/step")
 async def step():
     """Run the minute job now (late/overdue marks, code and ban expiry)."""
     await jobs.run_once()
@@ -80,7 +87,7 @@ class AdvanceIn(BaseModel):
     hours: float
 
 
-@router.post("/advance")
+@tools.post("/advance")
 async def advance(body: AdvanceIn):
     """Time travel: move every stored timestamp back, then run the minute job."""
     h = body.hours
@@ -99,7 +106,7 @@ async def advance(body: AdvanceIn):
 
 
 async def _seed():
-    if await db.fetchval("SELECT count(*) FROM users"):
+    if not settings.MOCK_SEED or await db.fetchval("SELECT count(*) FROM users"):
         return
     await db.execute((Path(__file__).parent / "seed.sql").read_text(encoding="utf-8"))
 
@@ -107,7 +114,9 @@ async def _seed():
 def install(app):
     print(BANNER, flush=True)
     bus.backend = InProcessBus()
-    app.include_router(router)
+    if settings.MOCK_SEED:
+        app.include_router(router)
+    app.include_router(tools)
     inner = app.router.lifespan_context
 
     @asynccontextmanager

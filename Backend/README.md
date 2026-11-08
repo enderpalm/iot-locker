@@ -29,7 +29,7 @@ The specs it was built from (the MQTT topics, requirements and schema) live in t
 You need [Docker](https://docs.docker.com/get-docker/) and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-cp .env.example .env                                     # MOCK_MODE=1 is already set
+cp .env.example .env                                     # MOCK_MODE=1 and MOCK_SEED=1 (demo users) are already set
 docker compose up -d db                                  # starts the database and creates the tables
 uv run --env-file .env uvicorn app.main:app --port 9000  # starts the API with the fake locker
 ```
@@ -100,6 +100,7 @@ schema.sql       database tables, applied when the db container is created
 `.env.example` lists every setting with a comment. The ones that matter:
 
 - `MOCK_MODE=1` turns on the fake locker. Delete the line on the real locker.
+- `MOCK_SEED=1` (only with `MOCK_MODE`) adds demo users and orders and the no-Discord dev login, for local development and the smoke test. **Leave it unset on a deployment that real people sign in to:** accounts then come from Discord (set `SUPERADMIN_DISCORD_ID`), and the `/api/mock/*` tools need a superadmin. The superadmin also gets a "Wipe test data" button on the Health page that erases everything except the users (mock mode only).
 - `JWT_SECRET` signs login tokens. Use a long random string in production.
 - `FRONTEND_URL` is where the website runs. It's used for CORS and login redirects.
 - `API_URL` is this server's public address. Discord sends people back to `API_URL/api/auth/discord/callback`.
@@ -127,6 +128,7 @@ Anyone who can open the site can sign in as any demo user, **including the super
 2. `cp .env.example .env`, then set:
    ```
    MOCK_MODE=1
+   # no MOCK_SEED: real Discord sign-in on the simulated locker. Needs the Discord values and SUPERADMIN_DISCORD_ID below.
    JWT_SECRET=<64 random chars: openssl rand -hex 32>
    DB_PASSWORD=<random>         # set before the first `up`, the database keeps it
    DOMAIN=203-0-113-7.sslip.io
