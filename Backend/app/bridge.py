@@ -3,7 +3,8 @@ Run it as `python -m app.bridge`. Mock mode runs it in-process via `attach()`.
 
 Flows covered: courier drop, pickup by link, admin takeout, face.delete passthrough, telemetry writer.
 Phone enrolment: enrol.start with a url -> gateway/enrol/cmd fetch, gateway/enrol/progress -> event/enrol.
-ponytail: face pickup (gateway/face) and Pi-camera enrolment are only logged, add the unlock path when the gateway exists."""
+Pi-camera enrolment: enrol.start without a url -> gateway/enrol/cmd capture.
+ponytail: face pickup (gateway/face) is only logged, add the unlock path when the gateway exists."""
 import asyncio
 import logging
 import time
@@ -164,7 +165,10 @@ async def on_request(_topic, m):
         if m.get("url"):   # phone photos: the gateway pulls them from the API
             await bus.publish("locker/gateway/enrol/cmd", {"request_id": m["request_id"], "cmd": "fetch",
                                                             "user_id": m["user_id"], "url": m["url"]})
-        # ponytail: Pi-camera capture (no url) is only logged until the gateway supports it
+        else:   # admin at the desk: the gateway takes 5 shots with the Pi camera
+            # ponytail: doesn't refuse while the camera is busy with a pickup (mqtt-topics §4b), add with the camera loop
+            await bus.publish("locker/gateway/enrol/cmd", {"request_id": m["request_id"], "cmd": "capture",
+                                                            "user_id": m["user_id"], "frames": 5})
     else:
         log.warning("unknown request %s", t)
 

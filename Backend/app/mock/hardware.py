@@ -20,7 +20,7 @@ FLOWS = {"drop_ok", "drop_door_not_opened", "drop_no_weight", "locker_full", "in
 ALERTS = {"forced_door": ("forced_door", "c1_out"), "door_left_open": ("door_left_open", "c1_in"),
           "tilt": ("tamper", None)}
 DEVICES = ("node", "gateway", "camera", "liveness_service", "bridge")
-NOT_BUILT = {"pickup_face_ok", "pickup_liveness_fail", "enrol_pi_ok", "enrol_pi_failed"}
+NOT_BUILT = {"pickup_face_ok", "pickup_liveness_fail"}
 
 
 def delay():
@@ -91,6 +91,20 @@ async def _progress(m, state, stored=None, reason=None):
 async def on_enrol_cmd(_topic, m):
     if m.get("cmd") == "fetch":
         asyncio.create_task(_enrol_fetch(m))   # don't block the bus while the HTTP call runs
+    elif m.get("cmd") == "capture":
+        asyncio.create_task(_enrol_capture(m))
+
+
+async def _enrol_capture(m):
+    """Fake Pi camera: 5 shots with hints, then done (or failed under enrol_pi_failed)."""
+    for step, hint in enumerate(("Look straight", "Turn left a little", "Turn right a little", "Chin up",
+                                 "Chin down"), 1):
+        await asyncio.sleep(delay() / 5)
+        await bus.publish("locker/gateway/enrol/progress", {"request_id": m["request_id"], "user_id": m["user_id"],
+                                                            "state": "capturing", "step": step, "of": 5, "hint": hint})
+    if SCENARIO == "enrol_pi_failed":
+        return await _progress(m, "failed", stored=0, reason="no_face_found")
+    await _progress(m, "done", stored=5)
 
 
 async def _send_telemetry():
@@ -132,7 +146,7 @@ async def set_scenario(name: str):
         await bus.publish("locker/alert/face_failures", {"type": "face_failures", "door": None,
                                                          "detail": "3 failed attempts, use the link"})
         return {"face_attempts": 3}
-    if name == "enrol_phone_failed":
+    if name in ("enrol_phone_failed", "enrol_pi_failed", "enrol_pi_ok"):
         SCENARIO = name
         return {"scenario": name}
     if name.startswith("device_down:") and name.split(":")[1] in DEVICES:

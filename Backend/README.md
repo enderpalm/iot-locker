@@ -56,7 +56,7 @@ Scenarios:
 - **Pickup:** `pickup_ok`, `pickup_parcel_left`, `pickup_face_fail_x3`
 - **Alerts:** `forced_door`, `door_left_open`, `tilt`
 - **Devices:** `device_down:node` (also `gateway`, `camera`, `liveness_service`, `bridge`), `devices_up`
-- **Face enrolment:** `enrol_phone_failed`
+- **Face enrolment:** `enrol_phone_failed`, `enrol_pi_failed` (Pi camera, from the admin page), `enrol_pi_ok` to reset
 
 A typical drop-off test:
 1. Log in as alice and `POST /api/orders` with `{"delivery_app": "Grab"}`. You get a 3-digit code.
@@ -130,9 +130,10 @@ To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` bl
 ## To be done
 
 **Missing features**
-- [ ] Admin endpoints: manage users, bans and warnings, invites, alerts, takeout of overdue parcels, and device status. The bridge already accepts `admin.takeout`; only the HTTP side is missing.
+- [x] Admin endpoints (`app/routes/admin.py`): overview, orders and overdue, takeout, users (role, warning, timeout, delete), Pi-camera face capture, alerts, invites, health, and `/api/events/admin`.
 - [ ] Face pickup in the bridge. It currently logs gateway face results but never unlocks on a match. The mock scenarios `pickup_face_ok` and `pickup_liveness_fail` return 501 until this is built.
-- [ ] Face enrolment with the Pi camera (`enrol.start`). Only logged for now. The mock scenarios `enrol_pi_ok` and `enrol_pi_failed` return 501.
+- [ ] Pi-camera enrolment: the API, bridge and mock are done (`gateway/enrol/cmd capture`). The real gateway doesn't handle `capture` yet, and the bridge doesn't refuse while the camera is busy with a pickup.
+- [ ] Health: the Discord bot shows `ok` whenever a token is set, without checking that Discord accepts it. Device status changes aren't pushed on `/api/events/admin` yet, so the health page has to re-fetch.
 - [ ] Grafana dashboards for the sensor history.
 - [ ] The face model and camera on the Pi (see the `Gateway` branch). The gateway's MQTT and enrolment plumbing works, but `embed()` is a stub.
 

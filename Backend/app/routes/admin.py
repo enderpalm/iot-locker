@@ -1,0 +1,315 @@
+"""Admin endpoints (backend requirements §5 and §8). Every route needs role admin or superadmin."""
+import asyncio
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Literal
+
+import asyncpg
+from fastapi import APIRouter, Depends
+from fastapi.sse import EventSourceResponse, ServerSentEvent
+from pydantic import BaseModel, Field, StringConstraints
+
+from app import bus, db, settings, sse
+from app.auth import ApiError, hash_token, new_token, require
+from app.notify import notify
+from app.routes.me import delete_face, has_waiting
+
+router = APIRouter(prefix="/api")
+Admin = Annotated[dict, Depends(require("admin", "superadmin"))]
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+
+STALE_S = 30        # no message for this long = down (§8)
+CAPTURE_WAIT_S = 90
+
+
+# ---- pure rules (tested in tests/test_admin.py) ------------------------------
+def can_manage(actor: str, target: str) -> bool:
+    """Warn, time out, delete: admins act on recipients; the superadmin also on admins; nobody on the superadmin."""
+    return target == "recipient" or (actor == "superadmin" and target == "admin")
+
+
+def can_set_role(actor: str, target: str, new: str) -> bool:
+    """Any admin may promote a recipient; only the superadmin may demote. The superadmin role never moves."""
+    if target == "superadmin" or new not in ("recipient", "admin"):
+        return False
+    return actor == "superadmin" or (target == "recipient" and new == "admin")
+
+
+def health_status(online: bool, last_seen: datetime | None, now: datetime, stale_s: int | None = STALE_S) -> str:
+    if not online or last_seen is None:
+        return "down"
+    if stale_s is not None and now - last_seen > timedelta(seconds=stale_s):
+        return "down"
+    return "ok"
+
+
+# ---- helpers -------------------------------------------------------------------
+async def _audit(type: str, actor: dict, order_id: int | None = None, **detail):
+    await db.execute("INSERT INTO events (type, order_id, actor_id, detail) VALUES ($1, $2, $3, $4)",
+                     type, order_id, actor["id"], detail)
+
+
+async def _target(user_id: int, actor: dict) -> dict:
+    u = await db.fetchrow("SELECT * FROM users WHERE id = $1 AND deleted_at IS NULL", user_id)
+    if not u:
+        raise ApiError(404, "not_found", "No such user.")
+    if not can_manage(actor["role"], u["role"]):
+        raise ApiError(403, "forbidden", "You can't do that to this account.")
+    return u
+
+
+async def _request(type: str, **fields) -> str:
+    rid = str(uuid.uuid4())
+    await bus.publish("locker/web/request", {"request_id": rid, "type": type, **fields})
+    return rid
+
+
+ORDER_COLS = """o.id, o.user_id, u.first_name, u.last_name, o.delivery_app, o.note, o.status, o.compartment,
+    o.created_at, o.stored_at, o.late_at, o.overdue_at, o.collected_at, o.cancelled_at, o.collected_method,
+    o.removed_by, extract(epoch FROM now() - o.stored_at) / 3600 AS hours_waiting"""
+
+
+async def _orders(status: str | None, user_id: int | None, older_than_h: float | None, overdue: bool, limit: int):
+    return await db.fetch(
+        f"SELECT {ORDER_COLS} FROM orders o JOIN users u ON u.id = o.user_id "
+        "WHERE ($1::text IS NULL OR o.status = $1) AND ($2::bigint IS NULL OR o.user_id = $2) "
+        "AND ($3::float8 IS NULL OR o.created_at < now() - $3 * interval '1 hour') "
+        "AND (NOT $4 OR (o.status = 'stored' AND o.overdue_at IS NOT NULL)) "
+        "ORDER BY o.created_at DESC LIMIT $5", status, user_id, older_than_h, overdue, min(limit, 200))
+
+
+# ---- overview, orders, takeout ---------------------------------------------------
+@router.get("/admin/overview")
+async def overview(_a: Admin):
+    return {
+        "compartments": await db.fetch("SELECT * FROM v_locker_now ORDER BY compartment"),
+        "counts": await db.fetchrow(
+            "SELECT count(*) FILTER (WHERE status = 'created') AS waiting_for_courier, "
+            "count(*) FILTER (WHERE status = 'stored') AS stored, "
+            "count(*) FILTER (WHERE status = 'stored' AND late_at IS NOT NULL AND overdue_at IS NULL) AS late, "
+            "count(*) FILTER (WHERE status = 'stored' AND overdue_at IS NOT NULL) AS overdue, "
+            "(SELECT count(*) FROM alerts WHERE acked_at IS NULL) AS open_alerts FROM orders"),
+        "alerts": await db.fetch("SELECT * FROM alerts ORDER BY created_at DESC LIMIT 5"),
+    }
+
+
+@router.get("/admin/orders")
+async def list_orders(_a: Admin, status: str | None = None, user_id: int | None = None,
+                      older_than_h: float | None = None, limit: int = 100):
+    return {"items": await _orders(status, user_id, older_than_h, False, limit)}
+
+
+@router.get("/admin/overdue")
+async def list_overdue(_a: Admin, user_id: int | None = None, older_than_h: float | None = None, limit: int = 100):
+    return {"items": await _orders(None, user_id, older_than_h, True, limit)}
+
+
+@router.post("/admin/orders/{order_id}/takeout", status_code=202)
+async def takeout(order_id: int, a: Admin):
+    o = await db.fetchrow("SELECT status, overdue_at FROM orders WHERE id = $1", order_id)
+    if not o:
+        raise ApiError(404, "not_found", "No such order.")
+    if o["status"] != "stored" or o["overdue_at"] is None:
+        raise ApiError(409, "not_overdue", "Only overdue parcels still in the locker can be taken out.")
+    rid = await _request("admin.takeout", order_id=order_id, admin_id=a["id"])
+    await _audit("admin.takeout", a, order_id)
+    # Progress arrives on /events/admin as `takeout` events (unlocked, collected, error).
+    return {"request_id": rid, "order_id": order_id}
+
+
+# ---- users -----------------------------------------------------------------------
+class RoleIn(BaseModel):
+    role: Literal["recipient", "admin"]
+
+
+class WarningIn(BaseModel):
+    order_id: int | None = None
+    reason: Reason
+
+
+class TimeoutIn(BaseModel):
+    hours: int = Field(ge=1, le=24 * 30)
+    reason: Reason | None = None
+
+
+@router.get("/admin/users")
+async def list_users(_a: Admin):
+    return {"items": await db.fetch("SELECT * FROM v_admin_users ORDER BY id")}
+
+
+@router.patch("/admin/users/{user_id}/role")
+async def set_role(user_id: int, body: RoleIn, a: Admin):
+    u = await db.fetchrow("SELECT role FROM users WHERE id = $1 AND deleted_at IS NULL", user_id)
+    if not u:
+        raise ApiError(404, "not_found", "No such user.")
+    if not can_set_role(a["role"], u["role"], body.role):
+        raise ApiError(403, "forbidden", "Only the superadmin can demote an admin." if u["role"] == "admin"
+                       else "You can't change this account's role.")
+    await db.execute("UPDATE users SET role = $2 WHERE id = $1", user_id, body.role)
+    await _audit("admin.role", a, user_id=user_id, role=body.role)
+    return await db.fetchrow("SELECT * FROM v_admin_users WHERE id = $1", user_id)
+
+
+@router.delete("/admin/users/{user_id}", status_code=204)
+async def delete_user(user_id: int, a: Admin):
+    await _target(user_id, a)
+    if await has_waiting(user_id):
+        raise ApiError(409, "parcel_waiting", "This user still has a parcel in the locker.")
+    await delete_face(user_id)   # embeddings first: if the locker is offline, nothing is deleted yet
+    try:
+        await db.execute("SELECT anonymize_user($1)", user_id)
+    except asyncpg.RaiseError:   # a parcel was stored between the check and here
+        raise ApiError(409, "parcel_waiting", "This user still has a parcel in the locker.")
+    await _audit("admin.delete_user", a, user_id=user_id)
+
+
+@router.post("/admin/users/{user_id}/warnings", status_code=201)
+async def warn(user_id: int, body: WarningIn, a: Admin):
+    await _target(user_id, a)
+    if body.order_id is not None and not await db.fetchval(
+            "SELECT 1 FROM orders WHERE id = $1 AND user_id = $2", body.order_id, user_id):
+        raise ApiError(422, "invalid", "order_id: not an order of this user")
+    w = await db.fetchrow("INSERT INTO warnings (user_id, order_id, reason, created_by) VALUES ($1, $2, $3, $4) "
+                          "RETURNING *", user_id, body.order_id, body.reason, a["id"])
+    await notify(user_id, "warning", "Warning from the front desk", body.reason, None, body.order_id)
+    await _audit("admin.warning", a, body.order_id, user_id=user_id)
+    return w
+
+
+@router.post("/admin/users/{user_id}/timeout", status_code=201)
+async def timeout(user_id: int, body: TimeoutIn, a: Admin):
+    await _target(user_id, a)
+    b = await db.fetchrow("INSERT INTO bans (user_id, ends_at, reason, created_by) "
+                          "VALUES ($1, now() + make_interval(hours => $2), $3, $4) RETURNING *",
+                          user_id, body.hours, body.reason, a["id"])
+    await db.execute("UPDATE users SET status = 'banned', banned_until = $2, ban_reason = $3 WHERE id = $1",
+                     user_id, b["ends_at"], body.reason)
+    await notify(user_id, "ban_started", f"You are timed out for {body.hours} hours", body.reason)
+    await _audit("admin.timeout", a, user_id=user_id, hours=body.hours)
+    return b
+
+
+@router.delete("/admin/users/{user_id}/timeout", status_code=204)
+async def lift_timeout(user_id: int, a: Admin):
+    u = await _target(user_id, a)
+    if u["status"] != "banned":
+        raise ApiError(409, "not_banned", "This user is not timed out.")
+    await db.execute("UPDATE bans SET lifted_at = now(), lifted_by = $2 "
+                     "WHERE user_id = $1 AND lifted_at IS NULL AND ends_at > now()", user_id, a["id"])
+    await db.execute("UPDATE users SET status = 'active', banned_until = NULL, ban_reason = NULL WHERE id = $1",
+                     user_id)
+    await notify(user_id, "ban_lifted", "Your timeout was lifted", "You can create orders again.")
+    await _audit("admin.lift_timeout", a, user_id=user_id)
+
+
+# ---- face ----------------------------------------------------------------------
+@router.post("/admin/users/{user_id}/face/capture", status_code=202)
+async def face_capture(user_id: int, a: Admin):
+    if not await db.fetchval("SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NULL", user_id):
+        raise ApiError(404, "not_found", "No such user.")
+    rid = await _request("enrol.start", user_id=user_id, source="camera")
+    await _audit("admin.face_capture", a, user_id=user_id)
+    return {"request_id": rid}
+
+
+@router.get("/admin/users/{user_id}/face/capture/{request_id}/events", response_class=EventSourceResponse)
+async def face_capture_events(user_id: int, request_id: str, _a: Admin):
+    """SSE: `capturing` (step n of 5, hint), then `done` or `failed`. Subscribe right after POST capture."""
+    try:
+        async with asyncio.timeout(CAPTURE_WAIT_S):
+            async for ev in sse.stream(f"enrol:{request_id}", until=lambda e, _d: e in ("done", "failed")):
+                yield ev
+    except TimeoutError:
+        yield ServerSentEvent(event="failed", data={"request_id": request_id, "reason": "timeout"})
+
+
+@router.delete("/admin/users/{user_id}/face", status_code=204)
+async def face_delete(user_id: int, a: Admin):
+    if user_id != a["id"]:   # your own face is always yours to remove
+        await _target(user_id, a)
+    await delete_face(user_id)
+    await _audit("admin.face_delete", a, user_id=user_id)
+
+
+# ---- alerts ----------------------------------------------------------------------
+@router.get("/admin/alerts")
+async def list_alerts(_a: Admin, open: bool = False, limit: int = 100):
+    return {"items": await db.fetch("SELECT * FROM alerts WHERE NOT $1 OR acked_at IS NULL "
+                                    "ORDER BY created_at DESC LIMIT $2", open, min(limit, 200))}
+
+
+@router.post("/admin/alerts/{alert_id}/ack")
+async def ack_alert(alert_id: int, a: Admin):
+    r = await db.fetchrow("UPDATE alerts SET acked_by = $2, acked_at = coalesce(acked_at, now()) "
+                          "WHERE id = $1 RETURNING *", alert_id, a["id"])
+    if not r:
+        raise ApiError(404, "not_found", "No such alert.")
+    sse.push("admin", "alert_acked", {"id": alert_id})
+    return r
+
+
+# ---- invites ---------------------------------------------------------------------
+@router.post("/admin/invites", status_code=201)
+async def create_invite(a: Admin):
+    raw, h = new_token()
+    i = await db.fetchrow("INSERT INTO invites (token_hash, created_by) VALUES ($1, $2) RETURNING id, expires_at",
+                          h, a["id"])
+    return {"id": i["id"], "link": f"{settings.FRONTEND_URL}/invite/{raw}", "expires_at": i["expires_at"]}
+
+
+@router.get("/admin/invites")
+async def list_invites(_a: Admin):
+    # The raw token is never stored, so a lost link can't be shown again: revoke it and make a new one.
+    return {"items": await db.fetch(
+        "SELECT i.id, i.created_by, i.created_at, i.expires_at, i.used_at, i.used_by, i.revoked_at, "
+        "CASE WHEN i.used_at IS NOT NULL THEN 'used' WHEN i.revoked_at IS NOT NULL THEN 'revoked' "
+        "WHEN i.expires_at < now() THEN 'expired' ELSE 'open' END AS state "
+        "FROM invites i ORDER BY i.created_at DESC LIMIT 100")}
+
+
+@router.delete("/admin/invites/{invite_id}", status_code=204)
+async def revoke_invite(invite_id: int, _a: Admin):
+    if not await db.fetchval("UPDATE invites SET revoked_at = now() WHERE id = $1 AND used_at IS NULL "
+                             "AND revoked_at IS NULL RETURNING id", invite_id):
+        raise ApiError(404, "not_found", "No open invite with that id.")
+
+
+# ---- health and live events --------------------------------------------------------
+NAMES = {"bridge": "Bridge", "node": "Sensor node", "gateway": "Gateway", "camera": "Camera",
+         "liveness_service": "Liveness service"}
+
+
+@router.get("/admin/health")
+async def health(_a: Admin):
+    now = datetime.now(UTC)
+    up = getattr(bus.backend, "up", None)   # None = in-process bus (mock mode)
+    out = [{"name": "Broker", "status": "ok" if up is None or up.is_set() else "down", "last_seen": None,
+            "detail": {}, "guide_id": "broker"}]
+    try:
+        rows = {r["device"]: r for r in await db.fetch("SELECT * FROM device_status")}
+        out.append({"name": "Database", "status": "ok", "last_seen": now, "detail": {}, "guide_id": "database"})
+    except Exception as e:
+        rows = {}
+        out.append({"name": "Database", "status": "down", "last_seen": None, "detail": {"error": str(e)},
+                    "guide_id": "database"})
+    gw = rows.get("gateway")
+    for dev, name in NAMES.items():
+        r = rows.get(dev) or {"online": False, "last_seen": None, "detail": {}}
+        # Only the bridge sends a heartbeat. Node and gateway publish a retained status with a last will,
+        # so `online` is their truth; camera and liveness are reported by the gateway.
+        s = health_status(r["online"], r["last_seen"], now, STALE_S if dev == "bridge" else None)
+        if dev in ("camera", "liveness_service") and s == "ok" and gw and not gw["online"]:
+            s = "down"
+        out.append({"name": name, "status": s, "last_seen": r["last_seen"], "detail": r["detail"], "guide_id": dev})
+    # ponytail: only checks the bot token is set, not that Discord accepts it.
+    out.append({"name": "Discord bot", "status": "ok" if settings.DISCORD_BOT_TOKEN else "degraded",
+                "last_seen": None, "detail": {} if settings.DISCORD_BOT_TOKEN else {"reason": "not_configured"},
+                "guide_id": "discord_bot"})
+    return {"items": out}
+
+
+@router.get("/events/admin", response_class=EventSourceResponse)
+async def admin_events(_a: Admin):
+    """SSE: alert, alert_acked, compartment, order, takeout."""
+    async for ev in sse.stream("admin"):
+        yield ev

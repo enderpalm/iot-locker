@@ -12,7 +12,7 @@ from starlette.exceptions import HTTPException
 from app import bus, db, jobs, notify, settings, sse
 from app.auth import ApiError
 from app.auth import router as auth_router
-from app.routes import courier, invite, me, orders
+from app.routes import admin, courier, invite, me, orders
 
 logging.basicConfig(level=logging.INFO)
 
@@ -22,10 +22,18 @@ async def relay(topic: str, m: dict):
     kind = topic.split("/")[-1]
     if kind == "flow":
         sse.push(f"{m['flow']}:{m['order_id']}", m["result"], m)
+        if m["flow"] == "takeout":
+            sse.push("admin", "takeout", m)
     elif kind == "order" and m.get("user_id"):
         sse.push(f"user:{m['user_id']}", "order_status", m)
+        sse.push("admin", "order", m)
     elif kind == "enrol":
+        if m.get("state") == "done" and m.get("stored") and m.get("user_id"):
+            # Phone: sending photos is the consent step. Pi camera: the admin confirms consent at the desk.
+            await db.execute("UPDATE users SET face_enrolled = true, consent_at = coalesce(consent_at, now()) "
+                             "WHERE id = $1", m["user_id"])
         me.enrol_result(m)
+        sse.push(f"enrol:{m.get('request_id')}", m.get("state") or "capturing", m)
         if m.get("user_id"):
             sse.push(f"user:{m['user_id']}", "enrol_progress", m)
     elif kind == "compartment":
@@ -85,7 +93,7 @@ async def mode():
     return {"mock": settings.MOCK_MODE}
 
 
-for r in (auth_router, me.router, orders.router, courier.router, invite.router):
+for r in (auth_router, admin.router, me.router, orders.router, courier.router, invite.router):
     app.include_router(r)
 
 if settings.MOCK_MODE:

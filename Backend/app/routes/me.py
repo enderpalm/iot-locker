@@ -67,10 +67,7 @@ async def enrol_photos(user_id: int, photos: list[str]) -> int:
         raise ApiError(502, "gateway_unavailable", "Face setup is not reachable right now. Try again later.")
     if not stored:
         raise ApiError(422, "no_face_found", "We could not find a face in those photos. Please retake them.")
-    # Sending photos is the consent step (the page shows the consent text first if it was skipped at sign-up).
-    await db.execute("UPDATE users SET face_enrolled = true, consent_at = coalesce(consent_at, now()) WHERE id = $1",
-                     user_id)
-    return stored
+    return stored   # main.relay already set face_enrolled
 
 
 def enrol_result(m: dict):
