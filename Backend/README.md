@@ -119,7 +119,9 @@ Both ways need a Linux VM with Docker (any VPS: 1 vCPU and 1 GB RAM is enough), 
 
 Anyone who can open the site can sign in as any demo user, **including the superadmin**, and run mock scenarios. The data is fake, so that's fine for a demo; just don't put real people's data in it.
 
-1. On the VM: `git clone -b Backend https://github.com/enderpalm/iot-locker && cd iot-locker/Backend`
+1. Get the code onto the VM. The repo is private, so either:
+   - run `gh auth login` on the VM, then `gh repo clone enderpalm/iot-locker -- -b Backend && cd iot-locker/Backend` (a classic token with `repo` scope also works; fine-grained tokens can't reach a repo you're only a collaborator on), or
+   - copy it from your laptop: `scp -r Backend/Backend <user>@<vm-ip>:~/locker` (skip `.venv/`), then `cd ~/locker`.
 2. `cp .env.example .env`, then set:
    ```
    MOCK_MODE=1
