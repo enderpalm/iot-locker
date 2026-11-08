@@ -40,9 +40,20 @@ src/mock.ts           sample data for the admin pages only (see To be done)
 
 ## Deploy (Vercel)
 
-1. Import the repo's `Frontend` branch in Vercel with root directory `Frontend`. It uses the Vite preset: build `npm run build`, output `dist`.
-2. Set `VITE_API_URL` to the backend's public HTTPS address, e.g. `https://locker.example.com`.
-3. In the backend's `.env`, set `FRONTEND_URL` to the Vercel address. CORS and the Discord sign-in redirect depend on it.
+Deploy the backend first (Backend branch README, "Deploying to the cloud"), so you know its HTTPS address.
+
+**Option A, Vercel CLI (works without admin rights on the GitHub repo).** From this folder:
+```sh
+npx vercel login
+npx vercel link                                 # create the project; accept the Vite defaults
+npx vercel env add VITE_API_URL production      # paste https://<backend DOMAIN>
+npx vercel --prod                               # prints the https://<project>.vercel.app address
+```
+Redeploy with `npx vercel --prod` after each change. `VITE_API_URL` is baked in at build time, so redeploy after changing it too.
+
+**Option B, Git integration (deploys on every push).** It needs the Vercel GitHub app on the repo owner's account, so the owner has to approve it. In Vercel: import `enderpalm/iot-locker`, root directory `Frontend`, production branch `Frontend` (Settings → Git), env `VITE_API_URL`.
+
+Then, on the backend, set `FRONTEND_URL` to the exact Vercel address (no trailing slash) and run `docker compose --profile cloud up -d` again. CORS and the Discord sign-in redirect depend on it. Only that one address is allowed, so Vercel preview URLs can't call the API.
 
 `vercel.json` sends every path to `index.html`, so links like `/pickup/<token>` work when opened directly.
 
@@ -52,7 +63,7 @@ src/mock.ts           sample data for the admin pages only (see To be done)
 - [x] Sign-in (Discord redirect `#token=` / `#pending=` / `#error=`, demo buttons in mock mode), the error format, live updates with `?access_token=` and a re-fetch on reconnect.
 - [x] Recipient pages: orders (live), new order (ban banner), notifications, settings (name, Discord messages, face, delete account).
 - [x] Courier drop with `session_key` and lockout, live drop progress, pickup link, invite with consent and camera.
-- [ ] **Admin pages:** they still show sample data with a "Preview" banner. Connect them once the backend's admin endpoints exist.
+- [ ] **Admin pages:** they still show sample data with a "Preview" banner. The backend's admin endpoints exist now; connect the pages to them. The "Test Discord" button on Health is already live.
 - [ ] **Deploy to Vercel** and set `FRONTEND_URL` on the backend.
 - [ ] **Check the real Discord sign-in end to end** once the backend runs with real Discord credentials. It has only been tested through mock mode.
 - [ ] Try the camera on real phones (iOS Safari and Android Chrome). It was tested with Chrome's fake camera.
