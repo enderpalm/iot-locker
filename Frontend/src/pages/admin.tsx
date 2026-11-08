@@ -1,6 +1,7 @@
 import { useEffect, useState, type MouseEvent } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
-import { Activity, AlertTriangle, Clock, Copy, LayoutGrid, Link2, Package, RefreshCw, ScanFace, Users } from 'lucide-react'
+import { Activity, AlertTriangle, Clock, Copy, LayoutGrid, Link2, MessageSquare, Package, RefreshCw, ScanFace, Users } from 'lucide-react'
+import { api } from '../api'
 import { Broc, Locker } from '../art'
 import { Banner, Button, Chip, Dialog, Dots, Empty, toast, wait } from '../ui'
 import { alerts as ALERTS, health, healthStrip, invites as INVITES, me, overdue, users as USERS, type Level, type Role } from '../mock'
@@ -14,7 +15,7 @@ export function AdminLayout() {
     <div className="wrap page admin">
       <nav className="side" aria-label="Admin">{SIDE.map(([to, l, I]) => <NavLink key={to} to={to} end><I size={20} />{l}</NavLink>)}</nav>
       <div className="stack" style={{ minWidth: 0 }}>
-        <Banner>Preview: these admin pages show sample data until the admin endpoints are built.</Banner>
+        <Banner>Preview: the backend's admin endpoints exist, but these pages aren't connected to them yet, so they show sample data. The Discord test on Health is live.</Banner>
         <Outlet />
       </div>
     </div>
@@ -195,11 +196,24 @@ export function AdminOverdue() {
 
 /* ---------- Health ---------- */
 const LEVEL: Record<Level, string> = { ok: '', warn: 'warn', bad: 'bad' }
+const DISCORD: Record<string, string> = { sent: 'sent', not_configured: 'not set up' }
+
 export function AdminHealth() {
   const [busy, setBusy] = useState(false)
+  const [testing, setTesting] = useState(false)
+  async function testDiscord() {
+    setTesting(true)
+    try {
+      const r = await api<{ log: string; alert: string }>('/admin/discord/test', { method: 'POST' })
+      toast(`Discord log channel: ${DISCORD[r.log] ?? r.log}. Alert channel: ${DISCORD[r.alert] ?? r.alert}.`, r.log !== 'sent' || r.alert !== 'sent')
+    } catch (e) { toast(e instanceof Error ? e.message : 'Discord test failed', true) } finally { setTesting(false) }
+  }
   return <>
     <div className="spread"><h1 style={{ fontSize: '2.4rem', margin: 0 }}>Health</h1>
-      <Button variant="secondary" loading={busy} onClick={async () => { setBusy(true); await wait(900); setBusy(false); toast('Rechecked all components') }}><RefreshCw size={18} />Recheck</Button></div>
+      <span className="row">
+        <Button variant="secondary" loading={testing} onClick={testDiscord}><MessageSquare size={18} />Test Discord</Button>
+        <Button variant="secondary" loading={busy} onClick={async () => { setBusy(true); await wait(900); setBusy(false); toast('Rechecked all components') }}><RefreshCw size={18} />Recheck</Button>
+      </span></div>
     <div className="health-strip" aria-label="Shared parts">
       {healthStrip.map(([n, r, l]) => <Chip key={n} status={l === 'ok' ? 'online' : l === 'warn' ? 'degraded' : 'offline'} label={`${n}: ${r}`} />)}
     </div>
