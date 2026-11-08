@@ -9,7 +9,7 @@ import httpx
 from websockets.asyncio.client import connect
 
 from app import db, settings, sse
-from app.notify import overdue_card, presence, status_card
+from app.notify import overdue_card, presence, stat_names, status_card
 
 log = logging.getLogger("discord")
 GATEWAY = "wss://gateway.discord.gg/?v=10&encoding=json"
@@ -67,6 +67,7 @@ async def _session():
                     log.info("discord bot online")
                     tasks.append(asyncio.create_task(_register(m["d"]["application"]["id"])))
                     tasks.append(asyncio.create_task(_presence_loop(ws)))
+                    tasks.append(asyncio.create_task(_stats_loop()))
                 elif m["t"] == "INTERACTION_CREATE":
                     tasks.append(asyncio.create_task(handle(m["d"])))
         finally:
@@ -102,6 +103,68 @@ async def _presence_loop(ws):
         except Exception:
             log.exception("presence update failed")
         await asyncio.sleep(30)
+
+
+# ---- locked status channels -------------------------------------------------------
+STATS_CATEGORY = "📊 VAULT STATUS"
+STAT_KEYS = ("Vault Occupied", "Compartment 1", "Compartment 2")   # how existing channels are found again
+CONNECT = 1 << 20
+
+
+def _bot_http() -> httpx.AsyncClient:
+    return httpx.AsyncClient(base_url="https://discord.com/api/v10", timeout=10,
+                             headers={"Authorization": f"Bot {settings.DISCORD_BOT_TOKEN}"})
+
+
+async def _stats_loop():
+    """Voice channels whose names show the compartments, locked so nobody can join (text channel names can't
+    hold spaces or capitals). Made in the server of the log channel; needs the bot's Manage Channels permission.
+    Discord allows 2 renames per channel per 10 minutes: a refused rename is simply tried again next round."""
+    home = settings.DISCORD_LOG_CHANNEL_ID or settings.DISCORD_ALERT_CHANNEL_ID
+    if not home:
+        return
+    async with _bot_http() as h:
+        try:
+            guild = (await h.get(f"/channels/{home}")).raise_for_status().json()["guild_id"]
+        except Exception as e:
+            return log.warning("status channels off, can't read the log channel: %s", e)
+        chans = None   # [[channel id, name shown now], ...] in STAT_KEYS order
+        while True:
+            try:
+                names = stat_names(await db.fetch("SELECT compartment, state FROM v_locker_now ORDER BY compartment"))
+                chans = chans or await _stat_channels(h, guild, names)
+                for ch, name in zip(chans, names):
+                    if ch[1] == name:
+                        continue
+                    r = await h.patch(f"/channels/{ch[0]}", json={"name": name})
+                    if r.status_code == 404:   # someone deleted it: find or make the set again next round
+                        chans = None
+                        break
+                    if r.status_code != 429:
+                        r.raise_for_status()
+                        ch[1] = name
+            except Exception as e:
+                hint = " (give the bot's role Manage Channels)" if "403" in str(e) else ""
+                log.warning("status channels: %s%s", e, hint)
+            await asyncio.sleep(30)
+
+
+async def _stat_channels(h: httpx.AsyncClient, guild: str, names: list[str]) -> list[list[str]]:
+    locked = [{"id": guild, "type": 0, "deny": str(CONNECT)}]   # the guild id is the @everyone role
+    existing = (await h.get(f"/guilds/{guild}/channels")).raise_for_status().json()
+    cat = next((c for c in existing if c["type"] == 4 and c["name"] == STATS_CATEGORY), None)
+    if not cat:
+        cat = (await h.post(f"/guilds/{guild}/channels", json={
+            "name": STATS_CATEGORY, "type": 4, "position": 0, "permission_overwrites": locked})).raise_for_status().json()
+    out = []
+    for i, (key, name) in enumerate(zip(STAT_KEYS, names)):
+        c = next((c for c in existing if c.get("parent_id") == cat["id"] and key in c["name"]), None)
+        if not c:
+            c = (await h.post(f"/guilds/{guild}/channels", json={
+                "name": name, "type": 2, "parent_id": cat["id"], "position": i,
+                "permission_overwrites": locked})).raise_for_status().json()
+        out.append([c["id"], c["name"]])
+    return out
 
 
 async def _register(app_id: str):

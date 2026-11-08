@@ -117,6 +117,16 @@ def summary_card(s: dict) -> dict:
                        _field("Overdue now", s["overdue"]), _field("Alerts", s["alerts"])]}
 
 
+STAT_STATES = {"free": "🟢 Compartment {}: Available", "fault": "⚠️ Compartment {}: Fault"}
+
+
+def stat_names(compartments: list[dict]) -> list[str]:
+    """Names of the locked status channels: the vault total, then one per compartment."""
+    used = sum(c["state"] != "free" for c in compartments)
+    return [f"📦 Vault Occupied: {used}/{len(compartments)}",
+            *(STAT_STATES.get(c["state"], "🔴 Compartment {}: Occupied").format(c["compartment"]) for c in compartments)]
+
+
 def presence(free: int, total: int, open_alerts: int) -> dict:
     """Bot status line: red (do not disturb) while alerts are open."""
     name = f"{open_alerts} open alert{'s' * (open_alerts != 1)}" if open_alerts else f"{free}/{total} compartments free"

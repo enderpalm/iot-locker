@@ -75,3 +75,11 @@ def test_bot_cards_and_presence(monkeypatch):
     assert presence(1, 2, 0)["activities"][0]["name"] == "1/2 compartments free"
     p = presence(2, 2, 1)
     assert p["status"] == "dnd" and p["activities"][0]["name"] == "1 open alert"
+
+
+def test_stat_channel_names():
+    from app.notify import stat_names
+    assert stat_names([{"compartment": 1, "state": "stored"}, {"compartment": 2, "state": "free"}]) == [
+        "📦 Vault Occupied: 1/2", "🔴 Compartment 1: Occupied", "🟢 Compartment 2: Available"]
+    assert stat_names([{"compartment": 1, "state": "fault"}, {"compartment": 2, "state": "open_inside"}])[0] == \
+        "📦 Vault Occupied: 2/2"
