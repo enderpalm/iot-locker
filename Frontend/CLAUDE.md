@@ -8,7 +8,7 @@ React 18 + Vite + TypeScript, deployed to Vercel as static files. It started fro
 - `npm run build`: `tsc` + `vite build`. It must stay clean.
 
 ## Rules
-- `src/api.ts` is the only file that calls the backend: `api()` for JSON (throws `ApiError` with `status`, `code`, `message`, `extra`), `events()` for SSE, `useMe()`, `useMock()`. Don't call `fetch` or `EventSource` elsewhere.
+- `src/api.ts` is the only file that calls the backend: `api()` for JSON (throws `ApiError` with `status`, `code`, `message`, `extra`), `events()` for SSE, `useMe()`, `useMode()` (`mock`, `demo`). Don't call `fetch` or `EventSource` elsewhere.
 - Pure logic (status mapping, time text, links) goes in `src/status.ts` with a test. That file must not use `import.meta` or React, so Node can run it.
 - Backend contract:
   - Errors are `{"error": {code, message}}`: show `message`, branch on `code`.
@@ -17,7 +17,7 @@ React 18 + Vite + TypeScript, deployed to Vercel as static files. It started fro
   - The backend sends an SSE event named `error`; `events()` ignores the browser's own data-less `error`.
   - Face photos are base64 JPEG data URLs in JSON, 3–5 of them, never uploaded as files.
 - Keep the prototype's look: reuse `ui.tsx` (Button, Chip, Banner, Dialog, Empty, toast) and `art.tsx` (Broc, Locker). Don't add a UI library.
-- `src/mock.ts` holds sample data for the admin pages only, until the backend's admin endpoints exist. Don't use it anywhere else.
+- There is no sample data in the app. Admin pages read `/api/admin/*` and refresh on the `/api/events/admin` stream. Demo sign-in buttons show only when the backend reports `demo: true`.
 - The two layout `<Shell>` routes in `App.tsx` have different `key`s on purpose. Without them, signing in loops back to `/login`.
 
 ## Testing in a browser

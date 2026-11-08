@@ -1,6 +1,6 @@
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useEffect, useState } from 'react'
-import { API, ApiError, api, clearHash, getToken, readHash, setToken, useMock } from '../api'
+import { API, ApiError, api, clearHash, getToken, readHash, setToken, useMode } from '../api'
 import { untilLabel } from '../status'
 import { Boom, Broc, Locker, Logo, Padlock, Parcel, TossPlay, type Pose } from '../art'
 import { Banner, Button, Chip, CodeInput, Dots, Empty, toast, type Status } from '../ui'
@@ -38,7 +38,7 @@ const DEMO: [string, string, string?][] = [['Alice', 'recipient', 'alice'], ['Bo
 
 export function Login() {
   const nav = useNavigate()
-  const mock = useMock()
+  const { demo: mock } = useMode()
   const [hash] = useState(readHash)
   const [busy, setBusy] = useState('')
   useEffect(() => {

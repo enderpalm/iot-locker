@@ -75,15 +75,18 @@ export function useMe() {
   return { me, err, reload: () => loadMe(true).then(setMe) }
 }
 
-let modeCache: Promise<boolean> | undefined
-export function useMock(): boolean {
-  const [mock, setMock] = useState(false)
+/** mock = the locker is simulated; demo = also demo users and the no-Discord dev login (backend MOCK_SEED=1). */
+type Mode = { mock: boolean; demo: boolean }
+let modeCache: Promise<Mode> | undefined
+export function useMode(): Mode {
+  const [mode, setMode] = useState<Mode>({ mock: false, demo: false })
   useEffect(() => {
-    modeCache ??= api<{ mock: boolean }>('/health/mode').then(r => r.mock, () => false)
-    modeCache.then(setMock)
+    modeCache ??= api<Mode>('/health/mode').catch(() => ({ mock: false, demo: false }))
+    modeCache.then(setMode)
   }, [])
-  return mock
+  return mode
 }
+export const useMock = () => useMode().mock
 
 /** `#key=value` pairs the backend's login redirects put in the URL. Clear them once read, so tokens don't linger. */
 export const readHash = (): Record<string, string> => Object.fromEntries(new URLSearchParams(location.hash.slice(1)))

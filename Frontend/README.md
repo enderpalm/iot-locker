@@ -11,7 +11,7 @@ npm ci
 npm run dev        # http://localhost:5173, /api is forwarded to http://localhost:9000
 ```
 
-In mock mode a ribbon shows at the top, and the sign-in page has demo buttons (Alice, Bob who is banned, Carol with an overdue parcel, Admin, Superadmin), so you don't need Discord.
+In mock mode a ribbon shows at the top. If the backend has `MOCK_SEED=1`, the sign-in page also has demo buttons (Alice, Bob who is banned, Carol with an overdue parcel, Admin, Superadmin), so you don't need Discord. Without it, accounts are real (Discord sign-in).
 
 Things to try:
 - **Create an order:** sign in as Alice and create an order to get a 3-digit code.
@@ -35,7 +35,6 @@ src/status.ts         pure helpers: backend order -> chip and time text, notific
 src/camera.tsx        live front-camera capture for face photos (kept in memory only)
 src/pages/            public (landing, sign-in, states), courier, recipient, admin
 src/ui.tsx, art.tsx   buttons, chips, banners, dialogs; the mascot and locker drawings
-src/mock.ts           sample data for the admin pages only (see To be done)
 ```
 
 ## Deploy (Vercel)
@@ -63,7 +62,7 @@ Then, on the backend, set `FRONTEND_URL` to the exact Vercel address (no trailin
 - [x] Sign-in (Discord redirect `#token=` / `#pending=` / `#error=`, demo buttons in mock mode), the error format, live updates with `?access_token=` and a re-fetch on reconnect.
 - [x] Recipient pages: orders (live), new order (ban banner), notifications, settings (name, Discord messages, face, delete account).
 - [x] Courier drop with `session_key` and lockout, live drop progress, pickup link, invite with consent and camera.
-- [ ] **Admin pages:** they still show sample data with a "Preview" banner. The backend's admin endpoints exist now; connect the pages to them. The "Test Discord" button on Health is already live.
+- [x] **Admin pages** use the real admin endpoints (overview, users, overdue and take-out, alerts, invites, health) and update live. On the simulated locker the superadmin also gets test tools on Health: pick a fake-locker scenario, or wipe all test data except the users.
 - [ ] **Deploy to Vercel** and set `FRONTEND_URL` on the backend.
 - [ ] **Check the real Discord sign-in end to end** once the backend runs with real Discord credentials. It has only been tested through mock mode.
 - [ ] Try the camera on real phones (iOS Safari and Android Chrome). It was tested with Chrome's fake camera.

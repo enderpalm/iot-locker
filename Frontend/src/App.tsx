@@ -3,7 +3,7 @@ import { BrowserRouter, Link, Navigate, NavLink, Outlet, Route, Routes, useLocat
 import { Bell, Menu, X } from 'lucide-react'
 import { Logo } from './art'
 import { Toaster } from './ui'
-import { api, events, getToken, useMe, useMock } from './api'
+import { api, events, getToken, useMe, useMode } from './api'
 import { ago, appPath } from './status'
 import { BrocCorner, Landing, Login, NotFound, StateScreen, StyleGuide } from './pages/public'
 import { Drop, DropProgress } from './pages/courier'
@@ -51,7 +51,7 @@ function BellMenu() {
 function Shell({ full }: { full?: boolean }) {
   const [menu, setMenu] = useState(false)
   const { pathname } = useLocation()
-  const mock = useMock()
+  const { mock, demo } = useMode()
   const { me, err } = useMe()
   useEffect(() => { setMenu(false); window.scrollTo(0, 0) }, [pathname])
   if (full && (!getToken() || err?.status === 401)) return <Navigate to="/login" replace state={{ from: pathname }} />
@@ -60,7 +60,7 @@ function Shell({ full }: { full?: boolean }) {
   return (
     <>
       <a href="#main" className="skip">Skip to content</a>
-      {mock && <div className="ribbon">Mock mode: <b>fake locker and demo data</b>.</div>}
+      {mock && <div className="ribbon">Mock mode: <b>{demo ? 'fake locker and demo data' : 'the locker is simulated, accounts are real'}</b>.</div>}
       <header className="topbar">
         <div className="wrap">
           <Link to={getToken() ? '/orders' : '/'} className="brand"><Logo /><span><small>The Anti-Fanum Tax</small>Vault</span></Link>

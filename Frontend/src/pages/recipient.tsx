@@ -3,10 +3,11 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Copy, LogOut, Plus, ScanFace, ShieldCheck, Trash2, X } from 'lucide-react'
 import { Broc, Locker, Peek, Win } from '../art'
 import { Banner, Button, Chip, Dialog, Empty, Stepper, toast, type Status } from '../ui'
-import { API, ApiError, api, clearHash, events, readHash, setToken, useMe, useMock, type Me } from '../api'
+import { API, ApiError, api, clearHash, events, readHash, setToken, useMe, useMode, type Me } from '../api'
 import { ago, appPath, hoursSince, statusLabel, timeLabel, uiStatus, untilLabel, when, type Order } from '../status'
 import { FaceCamera } from '../camera'
-import { APPS } from '../mock'
+
+const APPS = ['Grab', 'LINE MAN', 'Lalamove', 'Shopee', 'Lazada', 'Flash', 'Kerry', 'Other']
 
 const fail = (e: unknown) => toast((e as ApiError).message, true)
 
@@ -321,7 +322,7 @@ const saveName = (n: Name) => { try { sessionStorage.setItem('invite-name', JSON
 export function Invite() {
   const { token } = useParams()
   const nav = useNavigate()
-  const mock = useMock()
+  const { demo: mock } = useMode()
   const [hash] = useState(readHash)
   const [pending, setPending] = useState<string | null>(hash.pending ?? null)
   const [name, setName] = useState<Name | null>(savedName)

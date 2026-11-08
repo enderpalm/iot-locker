@@ -49,6 +49,37 @@ export function timeLabel(o: Order, now = new Date()): string {
 
 export const hoursSince = (t: string, now = Date.now()) => Math.floor((now - Date.parse(t)) / 36e5)
 
+// ---- admin pages: backend values -> what the page shows ----
+export type Person = { id: number; first_name: string | null; last_name: string | null; display_name: string | null }
+export const personName = (u: Person) => [u.first_name, u.last_name].filter(Boolean).join(' ') || u.display_name || `User #${u.id}`
+
+/** /admin/health `status` (ok | degraded | down) -> chip. */
+export const healthChip = (s: string): Status => s === 'ok' ? 'online' : s === 'degraded' ? 'degraded' : 'offline'
+
+const COMPARTMENT: Record<string, { chip: Status; label: string; door: 'closed' | 'out' | 'in' | 'fault'; parcel: boolean }> = {
+  free: { chip: 'online', label: 'Free', door: 'closed', parcel: false },
+  unlocked_outside: { chip: 'waiting', label: 'Waiting for a drop', door: 'out', parcel: false },
+  stored: { chip: 'stored', label: 'Stored', door: 'closed', parcel: true },
+  open_inside: { chip: 'overdue', label: 'Inside door open', door: 'in', parcel: true },
+  fault: { chip: 'offline', label: 'Fault', door: 'fault', parcel: true },
+}
+export const compartmentView = (state: string) => COMPARTMENT[state] ?? COMPARTMENT.fault
+
+const ALERTS: Record<string, string> = {
+  forced_door: 'Door forced open', door_left_open: 'Door left open', interlock_fault: 'Door interlock fault', tamper: 'Tamper detected',
+  face_failures: 'Repeated face failures', bad_codes: 'Repeated wrong codes', no_weight: 'Door closed with no parcel weight',
+  liveness_unavailable: 'Liveness service unavailable',
+}
+export const alertLabel = (type: string) => ALERTS[type] ?? type
+
+/** Invite state from the backend -> chip (an open invite is "pending"). */
+export const inviteChip = (state: string): Status => state === 'open' ? 'pending' : state as Status
+
+export const kg = (grams: number | null) => grams == null ? 'no reading' : `${(grams / 1000).toFixed(2)} kg`
+
+/** Whole hours left until `t`, for "20 h left". */
+export const hoursLeft = (t: string, now = Date.now()) => Math.max(0, Math.floor((Date.parse(t) - now) / 36e5))
+
 /** Notification links are absolute (FRONTEND_URL/pickup/...). Keep only the path so they open in-app. */
 export function appPath(link: string | null): string | null {
   if (!link) return null

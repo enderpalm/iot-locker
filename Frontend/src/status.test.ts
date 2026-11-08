@@ -1,7 +1,7 @@
 // Run with `npm test` (Node's built-in runner, no test framework).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ago, appPath, timeLabel, uiStatus, untilLabel, when, type Order } from './status.ts'
+import { ago, appPath, timeLabel, uiStatus, untilLabel, when, type Order, personName, healthChip, compartmentView, alertLabel, inviteChip, kg, hoursLeft } from './status.ts'
 
 const base: Order = {
   id: 1, delivery_app: 'Grab', note: null, code: '482', status: 'created', compartment: null,
@@ -36,4 +36,16 @@ test('notification links open in-app', () => {
   assert.equal(appPath('https://vault.vercel.app/pickup/abc?x=1'), '/pickup/abc?x=1')
   assert.equal(appPath('/orders'), '/orders')
   assert.equal(appPath(null), null)
+})
+
+test('admin helpers', () => {
+  assert.equal(personName({ id: 4, first_name: 'Dee', last_name: 'New', display_name: 'dee.n' }), 'Dee New')
+  assert.equal(personName({ id: 5, first_name: null, last_name: null, display_name: 'bob.b' }), 'bob.b')
+  assert.equal(personName({ id: 6, first_name: null, last_name: null, display_name: null }), 'User #6')
+  assert.equal(healthChip('ok'), 'online'); assert.equal(healthChip('down'), 'offline'); assert.equal(healthChip('degraded'), 'degraded')
+  assert.deepEqual([compartmentView('stored').parcel, compartmentView('open_inside').door, compartmentView('nonsense').label], [true, 'in', 'Fault'])
+  assert.equal(alertLabel('forced_door'), 'Door forced open'); assert.equal(alertLabel('new_type'), 'new_type')
+  assert.equal(inviteChip('open'), 'pending'); assert.equal(inviteChip('used'), 'used')
+  assert.equal(kg(842), '0.84 kg'); assert.equal(kg(null), 'no reading')
+  assert.equal(hoursLeft('2026-11-08T12:00:00Z', Date.parse('2026-11-08T00:30:00Z')), 11); assert.equal(hoursLeft('2026-11-08T00:00:00Z', Date.parse('2026-11-08T05:00:00Z')), 0)
 })
