@@ -113,20 +113,42 @@ schema.sql       database tables, applied when the db container is created
 
 ## Deploying to the cloud
 
-This assumes a Linux VM with Docker (any VPS). The broker needs its own public TCP port, which most web-app hosting services can't provide.
+Both ways need a Linux VM with Docker (any VPS: 1 vCPU and 1 GB RAM is enough), with ports 80 and 443 open. Caddy (`--profile cloud`) gives the API HTTPS with a free Let's Encrypt certificate. You don't need to buy a domain: `<your-ip-with-dashes>.sslip.io` (for example `203-0-113-7.sslip.io`) points at your VM.
 
-1. Point a domain at the VM, for example `locker.example.com`. Then get a certificate for it (Let's Encrypt works) and copy `fullchain.pem` and `privkey.pem` into `mosquitto/certs/`. That folder is gitignored.
-2. Create a password for each broker user (`api`, `bridge`, `node`, `gateway`). They must match `.env` and the devices.
+### Mock mode (demo, no hardware)
+
+Anyone who can open the site can sign in as any demo user, **including the superadmin**, and run mock scenarios. The data is fake, so that's fine for a demo; just don't put real people's data in it.
+
+1. On the VM: `git clone -b Backend https://github.com/enderpalm/iot-locker && cd iot-locker/Backend`
+2. `cp .env.example .env`, then set:
+   ```
+   MOCK_MODE=1
+   JWT_SECRET=<64 random chars: openssl rand -hex 32>
+   DB_PASSWORD=<random>         # set before the first `up`, the database keeps it
+   DOMAIN=203-0-113-7.sslip.io
+   API_URL=https://203-0-113-7.sslip.io
+   FRONTEND_URL=https://<your-project>.vercel.app   # exact, no trailing slash
+   ```
+   Discord values are optional in mock mode. With them, real Discord sign-in works next to the demo buttons. Add `https://<DOMAIN>/api/auth/discord/callback` to the app's redirects.
+3. `docker compose --profile cloud up -d --build`
+4. Check: `curl https://<DOMAIN>/api/health/mode` returns `{"mock":true}`. The first start can take a minute while Caddy gets the certificate (`docker compose logs caddy`).
+5. Deploy the frontend (see the `Frontend` branch README) with `VITE_API_URL=https://<DOMAIN>`.
+
+To update: `git pull && docker compose --profile cloud up -d --build`. To reset the demo data: `docker compose down -v` then step 3. `-v` deletes the database volume, and mock mode seeds a fresh one on start. Caddy's certificates are in their own volume, so `-v` also removes those; it's fine now and then, but Let's Encrypt limits how often you can re-issue. To keep them, run `docker compose down`, `docker volume rm backend_pgdata` (check the name with `docker volume ls`), then step 3.
+
+### Real locker
+
+1. Do the mock-mode steps above, but delete `MOCK_MODE` and fill in the Discord, JWT and MQTT values. `API_URL` must be the public HTTPS address, because the gateway downloads enrolment photos from it.
+2. Broker certificate: copy `fullchain.pem` and `privkey.pem` for `DOMAIN` into `mosquitto/certs/` (gitignored). Caddy's own certificate is inside its volume, under `/data/caddy/certificates/`, or get one with certbot.
+3. Create a password for each broker user (`api`, `bridge`, `node`, `gateway`). They must match `.env` and the devices.
    ```sh
    docker run --rm -v ./mosquitto:/m eclipse-mosquitto:2.0.20 sh -c      'for u in api bridge node gateway; do mosquitto_passwd -b /m/passwd $u <password>; done;
       chown -R 1883:1883 /m; chmod 600 /m/passwd /m/acl'
    ```
-3. In `.env`, delete `MOCK_MODE` and fill in the Discord, JWT and MQTT values. Set `API_URL` to the public HTTPS address, because the gateway downloads enrolment photos from it.
-4. Run `docker compose --profile real up -d`. It starts the database, API, MQTT broker and bridge.
-5. Put an HTTPS reverse proxy (Caddy or nginx) in front of the API. The API only listens on `127.0.0.1:8000`.
-6. Open only ports 443 (website and API) and 8883 (MQTT over TLS) in the firewall. Port 1883 stays inside Docker and is used only by the api and bridge.
+4. `docker compose --profile cloud --profile real up -d --build`. This starts the database, API, Caddy, broker and bridge.
+5. Open only ports 80, 443 and 8883 (MQTT over TLS). Port 1883 stays inside Docker.
 
-The ESP32 node and the Pi gateway connect to `locker.example.com:8883`, each with its own broker username and password.
+The ESP32 node and the Pi gateway connect to `<DOMAIN>:8883`, each with its own broker username and password.
 
 Real mode needs Linux, because the MQTT library doesn't run on Windows' default event loop. On Windows, run it through Docker.
 
@@ -144,7 +166,7 @@ To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` bl
 - [ ] The face model and camera on the Pi (see the `Gateway` branch). The gateway's MQTT and enrolment plumbing works, but `embed()` is a stub.
 
 **Deployment**
-- [ ] Choose the cloud VM and domain, and set up the HTTPS reverse proxy.
+- [ ] Choose the cloud VM and deploy (see "Deploying to the cloud"). HTTPS is ready: Caddy in `--profile cloud`.
 - [ ] Automatic certificate renewal for the broker (Let's Encrypt certificates last 90 days). Restart mosquitto after each renewal.
 - [ ] The ESP32 node firmware has to connect with TLS to port 8883 (it used plain 1883 on the LAN before).
 

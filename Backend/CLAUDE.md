@@ -7,7 +7,8 @@ FastAPI API + bridge (the locker state machine) + PostgreSQL/TimescaleDB + Mosqu
 - API in mock mode: `uv run --env-file .env uvicorn app.main:app --port 9000`. Port 9000 because this Windows machine reserves 7994–8893.
 - Unit tests: `uv run pytest`.
 - End to end: `uv run python tests/smoke_mock.py http://localhost:9000`. It needs a **fresh seed** and the running mock API. It locks the caller's IP out of courier codes for 15 min on purpose (reset the DB to clear it).
-- Real stack: `docker compose --profile real up -d`. Needs `mosquitto/passwd` and `mosquitto/certs/` (both gitignored).
+- Cloud: `--profile cloud` adds Caddy (HTTPS for `DOMAIN`, ports 80/443). Mock-mode demo: `docker compose --profile cloud up -d`.
+- Real stack: add `--profile real` (broker + bridge). Needs `mosquitto/passwd` and `mosquitto/certs/` (both gitignored).
 
 ## Architecture rules
 - The API never commands hardware. It publishes `locker/web/request`; only the bridge (`app/bridge.py`) publishes `locker/node/cmd` and `locker/gateway/*` commands, and owns compartment state.

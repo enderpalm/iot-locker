@@ -1,5 +1,7 @@
-# `docker compose up -d`                -> db + api (set MOCK_MODE=1 in .env to run with no hardware)
-# `docker compose --profile real up -d` -> also mosquitto + bridge, for the real locker (cloud host)
+# `docker compose up -d`                  -> db + api (set MOCK_MODE=1 in .env to run with no hardware)
+# `docker compose --profile cloud up -d`  -> also Caddy: public HTTPS for $DOMAIN on ports 80/443
+# `docker compose --profile real up -d`   -> also mosquitto + bridge, for the real locker
+# Cloud host, mock mode: --profile cloud. Cloud host, real locker: --profile cloud --profile real.
 services:
   db:
     image: timescale/timescaledb:2.17.2-pg16
@@ -30,6 +32,18 @@ services:
       db: {condition: service_healthy}
     restart: unless-stopped
 
+  caddy:
+    profiles: [cloud]
+    image: caddy:2.8.4
+    environment:
+      DOMAIN: ${DOMAIN:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data   # certificates: keep them, Let's Encrypt rate-limits re-issuing
+    ports: ["80:80", "443:443"]
+    depends_on: [api]
+    restart: unless-stopped
+
   bridge:
     profiles: [real]
     build: .
@@ -57,3 +71,4 @@ services:
 volumes:
   pgdata:
   mqttdata:
+  caddydata:

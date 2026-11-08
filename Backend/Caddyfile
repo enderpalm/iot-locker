@@ -1,0 +1,5 @@
+# HTTPS in front of the API. Caddy gets and renews a Let's Encrypt certificate for $DOMAIN on its own.
+# No domain? Use the VM's IP with dashes: 203-0-113-7.sslip.io resolves to 203.0.113.7.
+{$DOMAIN} {
+	reverse_proxy api:8000
+}
