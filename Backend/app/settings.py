@@ -9,8 +9,9 @@ MOCK_SEED = e("MOCK_SEED") == "1"
 DATABASE_URL = e("DATABASE_URL", "postgresql://vault:vault@localhost:5432/vault")
 JWT_SECRET = e("JWT_SECRET", "dev-only-change-me")
 JWT_HOURS = 8
-FRONTEND_URL = e("FRONTEND_URL", "http://localhost:5173")  # CORS origin + OAuth redirect target
-API_URL = e("API_URL", "http://localhost:8000")
+# No trailing slash: CORS compares the origin exactly, and links are built as URL + "/path".
+FRONTEND_URL = e("FRONTEND_URL", "http://localhost:5173").rstrip("/")  # CORS origin + OAuth redirect target
+API_URL = e("API_URL", "http://localhost:8000").rstrip("/")
 
 DISCORD_CLIENT_ID = e("DISCORD_CLIENT_ID", "")
 DISCORD_CLIENT_SECRET = e("DISCORD_CLIENT_SECRET", "")
