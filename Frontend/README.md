@@ -1,26 +1,58 @@
-# Frontend
+# Anti-Fanum Tax Vault: frontend
 
-The website goes here (React + Vite, hosted on Vercel). `../UI/` is the local design reference and is not pushed. The specs are in the project's `docs/` folder: `2-frontend-functional-requirements.md` and `3-frontend-design-plan.md`.
+The website for the parcel locker: React + Vite + TypeScript, hosted on Vercel as static files. It started from the local design prototype (`../UI/`, not pushed) and talks to the backend in the `Backend` branch. The specs are in the project's `docs/` folder: `2-frontend-functional-requirements.md` and `3-frontend-design-plan.md`.
 
-Build it against the backend in mock mode (see the `Backend` branch README). It runs at `http://localhost:9000` and needs no hardware.
+## Run it locally
+
+You need Node 22 and the backend running in mock mode on port 9000 (see the `Backend` branch README).
+
+```sh
+npm ci
+npm run dev        # http://localhost:5173, /api is forwarded to http://localhost:9000
+```
+
+In mock mode a ribbon shows at the top, and the sign-in page has demo buttons (Alice, Bob who is banned, Carol with an overdue parcel, Admin, Superadmin), so you don't need Discord.
+
+Things to try:
+- **Create an order:** sign in as Alice and create an order to get a 3-digit code.
+- **Drop it off:** open `/drop` in another browser or a private window (the courier has no account) and type the code. The steps update live as the fake locker answers.
+- **Pick it up:** Alice's notifications now have the pickup link. Open it and press "Open compartment".
+- **Sign up with an invite:** open `/invite/mock-invite-token`. The face step uses your real camera.
+- **Make the locker misbehave:** `POST http://localhost:9000/api/mock/scenario` with e.g. `{"name": "locker_full"}`, then do another drop.
+
+## Checks
+
+```sh
+npm test           # status, time and link helpers (Node's built-in test runner)
+npm run build      # type-check and production build
+```
+
+## Where things are
+
+```
+src/api.ts            the only file that talks to the backend: fetch, errors, live updates, sign-in token
+src/status.ts         pure helpers: backend order -> chip and time text, notification links (tested)
+src/camera.tsx        live front-camera capture for face photos (kept in memory only)
+src/pages/            public (landing, sign-in, states), courier, recipient, admin
+src/ui.tsx, art.tsx   buttons, chips, banners, dialogs; the mascot and locker drawings
+src/mock.ts           sample data for the admin pages only (see To be done)
+```
+
+## Deploy (Vercel)
+
+1. Import the repo's `Frontend` branch in Vercel with root directory `Frontend`. It uses the Vite preset: build `npm run build`, output `dist`.
+2. Set `VITE_API_URL` to the backend's public HTTPS address, e.g. `https://locker.example.com`.
+3. In the backend's `.env`, set `FRONTEND_URL` to the Vercel address. CORS and the Discord sign-in redirect depend on it.
+
+`vercel.json` sends every path to `index.html`, so links like `/pickup/<token>` work when opened directly.
 
 ## To be done
 
-**Set up**
-- [ ] Create the React + Vite (TypeScript) app in this folder.
-- [ ] Read the API address from `VITE_API_URL` (`http://localhost:9000` locally).
-- [ ] Show a "Mock mode" ribbon when `GET /api/health/mode` returns `{"mock": true}`.
-
-**Things the backend expects**
-- [ ] **Sign-in:** after Discord login the backend redirects to `/login#token=<jwt>`, `/invite/<invite>#pending=<token>` for a new invited user, or `/login#error=not_invited` / `#error=discord_failed`. Read the part after `#` and send the JWT as `Authorization: Bearer <jwt>`. In mock mode, use `POST /api/mock/login` instead.
-- [ ] **Errors** always look like `{"error": {"code", "message", ...}}`. Show `message`; branch on `code`.
-- [ ] **Live updates:** `EventSource` can't send headers, so add `?access_token=<jwt>` to `/api/events`. Re-fetch the page's data after a reconnect, because missed events aren't resent.
-- [ ] **Face photos:** send 3 to 5 photos as base64 data URLs in JSON (`{"photos": [...]}`), not as a file upload. It can take a few seconds while the Pi processes them. Handle `422 no_face_found` (retake) and `502 gateway_unavailable` (try later). The invite page may also send no photos ("I'll do this later").
-- [ ] **Courier page:** create a random `session_key` once and keep it in `sessionStorage`. Send it with every `POST /api/drop/lookup`; it's what the 3-wrong-codes lockout counts.
-
-**Pages**
-- [ ] Recipient and courier pages first. Their API is ready in mock mode: sign-in, invite, orders, courier drop, pickup link, notifications, settings and face.
-- [ ] Admin pages. The backend admin endpoints aren't built yet.
-
-**Deploy**
-- [ ] Deploy to Vercel, then set `FRONTEND_URL` in the backend's `.env` to the Vercel address. CORS and the login redirect depend on it.
+- [x] React + Vite app, API address from `VITE_API_URL`, mock-mode ribbon.
+- [x] Sign-in (Discord redirect `#token=` / `#pending=` / `#error=`, demo buttons in mock mode), the error format, live updates with `?access_token=` and a re-fetch on reconnect.
+- [x] Recipient pages: orders (live), new order (ban banner), notifications, settings (name, Discord messages, face, delete account).
+- [x] Courier drop with `session_key` and lockout, live drop progress, pickup link, invite with consent and camera.
+- [ ] **Admin pages:** they still show sample data with a "Preview" banner. Connect them once the backend's admin endpoints exist.
+- [ ] **Deploy to Vercel** and set `FRONTEND_URL` on the backend.
+- [ ] **Check the real Discord sign-in end to end** once the backend runs with real Discord credentials. It has only been tested through mock mode.
+- [ ] Try the camera on real phones (iOS Safari and Android Chrome). It was tested with Chrome's fake camera.

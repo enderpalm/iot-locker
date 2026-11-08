@@ -2,7 +2,7 @@ import { useEffect, useState, type MouseEvent } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
 import { Activity, AlertTriangle, Clock, Copy, LayoutGrid, Link2, Package, RefreshCw, ScanFace, Users } from 'lucide-react'
 import { Broc, Locker } from '../art'
-import { Button, Chip, Dialog, Dots, Empty, toast, wait } from '../ui'
+import { Banner, Button, Chip, Dialog, Dots, Empty, toast, wait } from '../ui'
 import { alerts as ALERTS, health, healthStrip, invites as INVITES, me, overdue, users as USERS, type Level, type Role } from '../mock'
 
 const SIDE: [string, string, typeof Users][] = [
@@ -13,7 +13,10 @@ export function AdminLayout() {
   return (
     <div className="wrap page admin">
       <nav className="side" aria-label="Admin">{SIDE.map(([to, l, I]) => <NavLink key={to} to={to} end><I size={20} />{l}</NavLink>)}</nav>
-      <div className="stack" style={{ minWidth: 0 }}><Outlet /></div>
+      <div className="stack" style={{ minWidth: 0 }}>
+        <Banner>Preview: these admin pages show sample data until the admin endpoints are built.</Banner>
+        <Outlet />
+      </div>
     </div>
   )
 }

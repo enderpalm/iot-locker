@@ -1,22 +1,7 @@
-// Mock data so every screen renders without the backend. Swap for API calls later.
+// Sample data for the admin pages only, until the backend's admin endpoints exist. Everything else uses the real API.
 import type { Status } from './ui'
 
 export const APPS = ['Grab', 'LINE MAN', 'Lalamove', 'Shopee', 'Lazada', 'Flash', 'Kerry', 'Other']
-
-export const orders: { id: string; app: string; note: string; status: Status; code?: string; bay?: number; time: string }[] = [
-  { id: 'A-1042', app: 'Grab', note: 'Lunch, extra chilli', status: 'stored', bay: 1, code: '482', time: 'Arrived at 12:18' },
-  { id: 'A-1039', app: 'Shopee', note: 'Phone case', status: 'waiting', code: '317', time: 'Created at 10:15' },
-  { id: 'A-1031', app: 'Lazada', note: '', status: 'late', bay: 2, time: 'Arrived at 03:40' },
-  { id: 'A-1020', app: 'Kerry', note: 'Documents', status: 'collected', time: 'Collected yesterday at 17:42' },
-  { id: 'A-1017', app: 'LINE MAN', note: 'Bubble tea', status: 'cancelled', time: 'Cancelled yesterday at 15:05' },
-]
-
-export const notifications = [
-  { id: 1, unread: true, kind: 'stored', title: 'Your Grab order is in compartment 1', body: 'Walk up to the inside of the locker or use your one-time link.', time: '12 min ago', link: '/pickup/demo' },
-  { id: 2, unread: true, kind: 'late', title: 'Reminder: Lazada parcel waiting 9 h', body: 'It turns overdue after 24 h.', time: '1 h ago', link: '/orders' },
-  { id: 3, unread: false, kind: 'warning', title: 'Warning from an admin', body: 'Please collect parcels the same day.', time: 'Mon 10:20' },
-  { id: 4, unread: false, kind: 'collected', title: 'Kerry parcel collected', body: 'Picked up by face at 17:42.', time: 'Yesterday' },
-]
 
 export type Role = 'superadmin' | 'admin' | 'recipient'
 export const users: { id: number; name: string; role: Role; banned?: string; face: boolean; waiting: number; late: number; overdue: number; warnings: number; colour: string }[] = [

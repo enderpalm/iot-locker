@@ -1,5 +1,7 @@
-import { Link, useParams } from 'react-router-dom'
-import { useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { API, ApiError, api, clearHash, getToken, readHash, setToken, useMock } from '../api'
+import { untilLabel } from '../status'
 import { Boom, Broc, Locker, Logo, Padlock, Parcel, TossPlay, type Pose } from '../art'
 import { Banner, Button, Chip, CodeInput, Dots, Empty, toast, type Status } from '../ui'
 
@@ -27,52 +29,66 @@ export function Landing() {
   )
 }
 
+const LOGIN_ERRORS: Record<string, string> = {
+  not_invited: 'This Discord account has no account here yet. Ask your admin for an invite link.',
+  discord_failed: 'Discord sign-in did not finish. Please try again.',
+}
+const DEMO: [string, string, string?][] = [['Alice', 'recipient', 'alice'], ['Bob (banned)', 'recipient', 'bob'],
+  ['Carol (overdue)', 'recipient', 'carol'], ['Admin', 'admin'], ['Superadmin', 'superadmin']]
+
 export function Login() {
+  const nav = useNavigate()
+  const mock = useMock()
+  const [hash] = useState(readHash)
+  const [busy, setBusy] = useState('')
+  useEffect(() => {
+    clearHash()
+    if (hash.token) setToken(hash.token)
+    if (getToken()) nav('/orders', { replace: true })
+  }, [hash, nav])
+  async function demo(role: string, user?: string) {
+    setBusy(role + user)
+    try {
+      setToken((await api('/mock/login', { body: { role, user } })).token)
+      nav('/orders')
+    } catch (e) { toast((e as ApiError).message, true) } finally { setBusy('') }
+  }
   return (
     <div className="wrap page narrow">
-      <div className="card" style={{ textAlign: 'center' }}>
+      <div className="card stack" style={{ textAlign: 'center' }}>
         <Broc pose="wink" size={150} style={{ margin: '0 auto' }} />
         <h1 style={{ fontSize: '2.2rem' }}>Welcome back</h1>
+        {hash.error && <Banner tone="danger">{LOGIN_ERRORS[hash.error] ?? LOGIN_ERRORS.discord_failed}</Banner>}
         <p className="muted">Sign in with the Discord account you registered with. New here? Ask your admin for an invite link.</p>
-        <Button size="l" block onClick={() => toast('Redirecting to Discord…')}>Sign in with Discord</Button>
+        <a className="btn btn-l btn-block" href={`${API}/api/auth/discord/login`}>Sign in with Discord</a>
+        {mock && <>
+          <p className="small muted" style={{ margin: 0 }}>Mock mode: sign in as a demo user.</p>
+          <div className="row" style={{ justifyContent: 'center' }}>
+            {DEMO.map(([label, role, user]) => <Button key={label} variant="secondary" size="s" loading={busy === role + user} onClick={() => demo(role, user)}>{label}</Button>)}
+          </div>
+        </>}
       </div>
     </div>
   )
 }
 
 const STATES: Record<string, { pose: Pose; title: string; body: string; cta?: [string, string] }> = {
-  'locked-out': { pose: 'bouncer', title: 'Too many tries', body: 'The vault is taking a breather until 14:35. Check the code in your delivery app, then try again.' },
+  'locked-out': { pose: 'bouncer', title: 'Too many tries', body: 'The vault is taking a breather for 15 minutes. Check the code in your delivery app, then try again.', cta: ['/drop', 'Back to the code page'] },
+  'drop-failed': { pose: 'shrug', title: 'No door opened', body: 'The locker did not respond in time, or the door was not opened. Please type the code again.', cta: ['/drop', 'Try again'] },
   'link-expired': { pose: 'shrug', title: 'This link has expired', body: 'Links work once and only for a while. Ask your admin for a new one.', cta: ['/', 'Back home'] },
   'locker-full': { pose: 'hiding', title: 'The locker is full', body: 'Both compartments hold parcels right now. Please leave the parcel at reception or try again later.' },
   'invite-invalid': { pose: 'think', title: 'This invite does not work', body: 'It may be used, expired or revoked. Ask your admin for a new link.' },
 }
 export function StateScreen() {
-  const s = STATES[useParams().kind ?? ''] ?? STATES['link-expired']
-  return <div className="wrap page"><Empty pose={s.pose} title={s.title} action={s.cta && <Link className="btn" to={s.cta[0]}>{s.cta[1]}</Link>}>{s.body}</Empty></div>
+  const kind = useParams().kind ?? ''
+  const until = useSearchParams()[0].get('until')
+  const s = STATES[kind] ?? STATES['link-expired']
+  const body = kind === 'locked-out' && until ? `The vault is taking a breather until ${untilLabel(until)}. Check the code in your delivery app, then try again.` : s.body
+  return <div className="wrap page"><Empty pose={s.pose} title={s.title} action={s.cta && <Link className="btn" to={s.cta[0]}>{s.cta[1]}</Link>}>{body}</Empty></div>
 }
 
 export function NotFound() {
   return <div className="wrap page"><Empty pose="hiding" title="404: nothing on this plate" action={<Link className="btn" to="/">Back home</Link>}>We looked behind every door. This page is not here.</Empty></div>
-}
-
-export function Screens() {
-  const groups: [string, [string, string][]][] = [
-    ['Public and courier', [['/', 'Landing'], ['/login', 'Sign in'], ['/drop', 'Courier code'], ['/drop/s1', 'Courier progress'], ['/pickup/demo', 'Pickup link'], ['/invite/abc', 'Invite flow']]],
-    ['Recipient', [['/orders', 'Orders'], ['/orders/new', 'New order'], ['/orders/new?banned=1', 'New order (banned)'], ['/notifications', 'Notifications'], ['/settings', 'Settings']]],
-    ['Admin', [['/admin', 'Overview'], ['/admin/users', 'Users'], ['/admin/overdue', 'Overdue'], ['/admin/health', 'Health'], ['/admin/invites', 'Invites'], ['/admin/alerts', 'Alerts']]],
-    ['States and system', [['/state/locked-out', 'Locked out'], ['/state/link-expired', 'Link expired'], ['/state/locker-full', 'Locker full'], ['/state/invite-invalid', 'Invite invalid'], ['/nope', '404'], ['/styleguide', 'Style guide']]],
-  ]
-  return (
-    <div className="wrap page stack">
-      <div className="row"><Broc pose="point" size={72} /><h1 style={{ margin: 0 }}>Every screen</h1></div>
-      {groups.map(([g, links]) => (
-        <section key={g}>
-          <h2 style={{ fontSize: '1.4rem', marginTop: 24 }}>{g}</h2>
-          <div className="screens">{links.map(([to, l]) => <Link key={to} to={to} className="card link"><b>{l}</b><div className="small muted">{to}</div></Link>)}</div>
-        </section>
-      ))}
-    </div>
-  )
 }
 
 export function StyleGuide() {

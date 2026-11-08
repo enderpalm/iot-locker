@@ -1,12 +1,13 @@
 {
-  "name": "anti-fanum-vault-ui",
+  "name": "vault-frontend",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test --experimental-strip-types src/status.test.ts"
   },
   "dependencies": {
     "lucide-react": "^0.460.0",
