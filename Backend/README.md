@@ -140,7 +140,8 @@ To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` bl
 - [ ] Choose the cloud VM and domain, and set up the HTTPS reverse proxy.
 - [ ] Automatic certificate renewal for the broker (Let's Encrypt certificates last 90 days). Restart mosquitto after each renewal.
 - [ ] The ESP32 node firmware has to connect with TLS to port 8883 (it used plain 1883 on the LAN before).
-- [ ] This Windows machine reserves ports 8000 and 8883, so run the API on 9000 locally. A Linux host doesn't have this problem.
+
+Tip: some Windows machines reserve ports 8000 and 8883, so run the API on 9000 locally. A Linux host doesn't have this problem.
 
 **Known limits** (fine for one locker, revisit if it grows)
 - [ ] Enrolment photos waiting for the gateway are held in API memory, so this only works with one API process.
