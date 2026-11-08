@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app import bus, db, settings, sse
 from app.auth import ApiError, hash_token, new_token, require
-from app.notify import admin_text, channel, notify
+from app.notify import notify, send_test
 from app.routes.me import delete_face, has_waiting
 
 router = APIRouter(prefix="/api")
@@ -47,7 +47,6 @@ def health_status(online: bool, last_seen: datetime | None, now: datetime, stale
 async def _audit(type: str, actor: dict, order_id: int | None = None, **detail):
     await db.execute("INSERT INTO events (type, order_id, actor_id, detail) VALUES ($1, $2, $3, $4)",
                      type, order_id, actor["id"], detail)
-    channel("log", admin_text(type, actor["id"], order_id, **detail))
 
 
 async def _target(user_id: int, actor: dict) -> dict:
@@ -273,6 +272,12 @@ async def revoke_invite(invite_id: int, _a: Admin):
     if not await db.fetchval("UPDATE invites SET revoked_at = now() WHERE id = $1 AND used_at IS NULL "
                              "AND revoked_at IS NULL RETURNING id", invite_id):
         raise ApiError(404, "not_found", "No open invite with that id.")
+
+
+@router.post("/admin/discord/test")
+async def discord_test(_a: Admin):
+    """Health page button: {log, alert}: sent | not_configured | failed: <reason>."""
+    return await send_test()
 
 
 # ---- health and live events --------------------------------------------------------

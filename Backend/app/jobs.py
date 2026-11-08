@@ -22,7 +22,6 @@ async def run_once():
         for o in rows:
             await notify(o["user_id"], ntype, title, f"Compartment {o['compartment']}. Please collect it.",
                          None, o["id"])
-            channel("log", f"⏰ Order #{o['id']} {col[:-3]} (user #{o['user_id']}, compartment {o['compartment']})")
             sse.push(f"user:{o['user_id']}", "order_status", {"order_id": o["id"], "status": col[:-3]})
 
     for o in await db.fetch("UPDATE orders SET status = 'expired' WHERE status = 'created' "
@@ -39,8 +38,8 @@ async def check_bridge():
     global _bridge_up
     up = await db.fetchval("SELECT online AND last_seen > now() - interval '30 seconds' "
                            "FROM device_status WHERE device = 'bridge'")
-    if up is not None and _bridge_up is not None and up != _bridge_up:
-        channel("log" if up else "alert", device_text("bridge", up))
+    if _bridge_up and up is False:
+        channel("alert", device_text("bridge", False))
     _bridge_up = up
 
 

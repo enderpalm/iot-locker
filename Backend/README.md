@@ -105,8 +105,9 @@ schema.sql       database tables, applied when the db container is created
 - `API_URL` is this server's public address. Discord sends people back to `API_URL/api/auth/discord/callback`.
 - `DISCORD_*` and `SUPERADMIN_DISCORD_ID` come from the Discord developer portal and your own Discord user ID.
 - `DISCORD_LOG_CHANNEL_ID` and `DISCORD_ALERT_CHANNEL_ID` are server channels the bot posts to (Developer Mode on, right-click the channel, Copy Channel ID). The bot needs View Channel and Send Messages there. Empty turns a channel off.
-  - Log: bridge started, orders stored, collected or taken out, late and overdue parcels, admin actions, devices coming back online.
+  - Log: a compartment becoming occupied (parcel delivered) and freed (picked up or taken out by an admin), with how long the parcel was inside.
   - Alerts: security alerts (forced door, tamper, wrong codes, ...) and the node, gateway or bridge going offline.
+  - Test both from the admin Health page ("Test Discord", `POST /api/admin/discord/test`).
   - Messages use order and user numbers only, never names.
 - Tuning knobs such as `TTL_S` (seconds a door stays unlocked) and `PRESENT_G` (grams that count as "a parcel is there") can be changed without touching code. Real scales and doors may need them adjusted.
 

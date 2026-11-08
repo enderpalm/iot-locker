@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from app import bus, db, settings
 from app.auth import new_token
-from app.notify import alert_text, channel, device_text, notify, order_text
+from app.notify import alert_text, channel, device_text, freed_text, notify, stored_text
 
 log = logging.getLogger("bridge")
 
@@ -93,7 +93,6 @@ async def _log(type, order_id=None, compartment=None, actor_id=None, **detail):
 
 
 async def _order_event(order_id, status, user_id, compartment, **extra):
-    channel("log", order_text({"order_id": order_id, "status": status, "user_id": user_id, "compartment": compartment}))
     await bus.publish("locker/event/order", {"order_id": order_id, "status": status, "user_id": user_id,
                                               "compartment": compartment, **extra})
 
@@ -286,6 +285,7 @@ async def _stored(job: Job, grams: float):
                  "Open it with your face at the locker, or use this one-time link.",
                  f"{settings.FRONTEND_URL}/pickup/{raw}", job.order_id)
     await _order_event(job.order_id, "stored", o["user_id"], job.compartment, weight_g=round(grams))
+    channel("log", stored_text(job.order_id, job.compartment))
     await _flow(job, "stored")
     await publish_waiting()
 
@@ -293,7 +293,8 @@ async def _stored(job: Job, grams: float):
 async def _collected(job: Job):
     status, method = ("removed_by_admin", "admin") if job.kind == "takeout" else ("collected", "link")
     o = await db.fetchrow("UPDATE orders SET status = $2, collected_at = now(), collected_method = $3, "
-                          "removed_by = $4 WHERE id = $1 AND status = 'stored' RETURNING user_id",
+                          "removed_by = $4 WHERE id = $1 AND status = 'stored' "
+                          "RETURNING user_id, extract(epoch FROM collected_at - stored_at) AS secs",
                           job.order_id, status, method, int(job.session_id) if job.kind == "takeout" else None)
     await _set_comp(job.compartment, "free", None)
     await _log(status, job.order_id, job.compartment, method=method)
@@ -304,6 +305,7 @@ async def _collected(job: Job):
         else:
             await notify(o["user_id"], "collected", "Parcel collected", None, None, job.order_id)
         await _order_event(job.order_id, status, o["user_id"], job.compartment)
+        channel("log", freed_text(job.order_id, job.compartment, float(o["secs"] or 0), job.kind == "takeout"))
     await _flow(job, "collected")
     await publish_waiting()
 
@@ -312,8 +314,8 @@ async def _collected(job: Job):
 async def on_status(topic, m):
     dev = topic.split("/")[1]   # node | gateway
     was = await db.fetchval("SELECT online FROM device_status WHERE device = $1", dev)
-    if was != bool(m.get("online")):
-        channel("log" if m.get("online") else "alert", device_text(dev, bool(m.get("online"))))
+    if was and not m.get("online"):
+        channel("alert", device_text(dev, False))
     await db.execute("UPDATE device_status SET online = $2, last_seen = now(), detail = $3 WHERE device = $1",
                      dev, bool(m.get("online")), m)
     if dev == "gateway":
@@ -373,7 +375,6 @@ async def attach():
                         ("locker/alert/+", on_alert)):
         await bus.subscribe(pattern, fn)
     asyncio.create_task(heartbeat())
-    channel("log", "🟢 Bridge started")
     await publish_waiting()
 
 

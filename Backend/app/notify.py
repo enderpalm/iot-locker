@@ -40,15 +40,18 @@ def alert_text(m: dict) -> str:
     return f"🚨 **{ALERTS.get(m.get('type'), m.get('type'))}**{door}{detail}"
 
 
-def order_text(m: dict) -> str:
-    where = f", compartment {m['compartment']}" if m.get("compartment") else ""
-    return f"📦 Order #{m['order_id']} {str(m['status']).replace('_', ' ')} (user #{m['user_id']}{where})"
+def duration(seconds: float) -> str:
+    m = int(seconds // 60)
+    return "under a minute" if m < 1 else f"{m} min" if m < 60 else         f"{m // 60} h {m % 60} min" if m < 24 * 60 else f"{m // 1440} d {m // 60 % 24} h"
 
 
-def admin_text(type: str, actor_id: int, order_id: int | None = None, **detail) -> str:
-    extra = "".join(f", {k.replace('_id', '')} #{v}" if k.endswith("_id") else f", {k} {v}"
-                    for k, v in detail.items())
-    return f"🛠️ Admin #{actor_id}: {type.removeprefix('admin.').replace('_', ' ')}" +         (f", order #{order_id}" if order_id else "") + extra
+def stored_text(order_id: int, compartment: int) -> str:
+    return f"📥 Compartment {compartment} occupied: order #{order_id} delivered"
+
+
+def freed_text(order_id: int, compartment: int, seconds: float, by_admin: bool) -> str:
+    how = "taken out by an admin" if by_admin else "picked up"
+    return f"📤 Compartment {compartment} freed: order #{order_id} {how} after {duration(seconds)}"
 
 
 def device_text(dev: str, online: bool) -> str:
@@ -65,7 +68,21 @@ def channel(kind: str, text: str):
         t.add_done_callback(_tasks.discard)
 
 
-async def _post(channel_id: str, text: str):
+async def send_test() -> dict[str, str]:
+    """Admin health page button: post to both channels now and report what Discord said."""
+    out = {}
+    for kind, cid in (("log", settings.DISCORD_LOG_CHANNEL_ID), ("alert", settings.DISCORD_ALERT_CHANNEL_ID)):
+        if not (settings.DISCORD_BOT_TOKEN and cid):
+            out[kind] = "not_configured"
+            continue
+        err = await _post(cid, f"✅ Test from the locker admin page: the {kind} channel works.")
+        out[kind] = "sent" if err is None else f"failed: {err}"
+    return out
+
+
+async def _post(channel_id: str, text: str) -> str | None:
+    """Returns None when sent, else the last error."""
+    err = "rate limited"
     headers = {"Authorization": f"Bot {settings.DISCORD_BOT_TOKEN}"}
     for attempt in range(3):
         try:
@@ -76,10 +93,14 @@ async def _post(channel_id: str, text: str):
                 await asyncio.sleep(float(r.json().get("retry_after", 2)))
                 continue
             r.raise_for_status()
-            return
+            return None
         except httpx.HTTPError as e:
-            log.warning("discord channel post failed: %s", str(e)[:200])
+            err = f"{r.status_code} {r.text[:120]}" if isinstance(e, httpx.HTTPStatusError) else str(e)[:120]
+            log.warning("discord channel post failed: %s", err)
+            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500:
+                return err   # bad token, missing permission, unknown channel: retrying won't help
             await asyncio.sleep(2 ** attempt)
+    return err
 
 
 async def _discord_dm(notification_id, discord_id, title, body, link):
