@@ -92,8 +92,10 @@ app/
   routes/        the HTTP endpoints: me, orders, courier (drop and pickup), invite
   mock/          fake hardware, seed data and /api/mock/*. Only loaded when MOCK_MODE=1.
 tests/           bridge unit tests and the mock smoke test
-mosquitto/       MQTT broker config and the access rules for each device
+mosquitto/       MQTT broker config, the access rules for each device, sync-cert.sh (broker certificate from Caddy)
 schema.sql       database tables, applied when the db container is created
+setup.md         step-by-step guide for the Lightsail VM: install, update, backups, cost
+mqtt.md          step-by-step guide for the broker and the Pi gateway, with a test for every topic
 ```
 
 ## Settings (`.env`)
@@ -110,7 +112,7 @@ schema.sql       database tables, applied when the db container is created
   - Log: a compartment becoming occupied (parcel delivered) and freed (picked up or taken out by an admin), with how long the parcel was inside, plus a daily summary at `SUMMARY_HOUR` in `LOCKER_TZ`.
   - Alerts: security alerts (forced door, tamper, wrong codes, ...) with an Acknowledge button, and the node, gateway or bridge going offline and coming back. Only a locker admin whose Discord account is linked can acknowledge; others get a private "admins only" reply.
   - With a bot token, the API stays connected to Discord (`app/discord_bot.py`): the bot shows online with a "Watching 1/2 compartments free" status (red while alerts are open), and answers `/status` and `/overdue`. Discord shows these commands only to members with Manage Server; change that in Server Settings > Integrations. Run one API per bot token: two connected APIs both answer every command.
-  - Status channels: in the log channel's server the bot keeps a "📊 VAULT STATUS" category with three locked voice channels whose names read "📦 Vault Occupied: 1/2", "🔴 Compartment 1: Occupied" and "🟢 Compartment 2: Available". Voice, because text channel names can't hold spaces or capitals; locked, because @everyone is denied Connect. Needs the bot's Manage Channels permission. Discord allows 2 renames per channel per 10 minutes, so a name can lag in a burst. Delete a channel and the bot makes it again.
+  - Status channels: in the log channel's server the bot keeps a "📊 VAULT STATUS" category with three locked voice channels whose names read "📦 Vault Occupied: 1/2", "🔴 Compartment 1: Occupied" and "🟢 Compartment 2: Available". Voice, because text channel names can't hold spaces or capitals; locked, because @everyone is denied Connect. Needs the bot's Manage Channels permission, and View Channel on the log channel. Discord allows 2 renames per channel per 10 minutes, so a name can lag in a burst. Delete a channel and the bot makes it again. The bot keeps the category at the top of the server: it moves it back if another category is dragged above it (channels outside any category always show above all categories, so move those into one). A missing permission is retried every 30 s, so no restart is needed after fixing it.
   - Test both from the admin Health page ("Test Discord", `POST /api/admin/discord/test`).
   - Messages use order and user numbers only, never names.
 - Tuning knobs such as `TTL_S` (seconds a door stays unlocked) and `PRESENT_G` (grams that count as "a parcel is there") can be changed without touching code. Real scales and doors may need them adjusted.
@@ -147,15 +149,13 @@ To update: `git pull && docker compose --profile cloud up -d --build`. To reset 
 
 ### Real locker
 
-1. Do the mock-mode steps above, but delete `MOCK_MODE` and fill in the Discord, JWT and MQTT values. `API_URL` must be the public HTTPS address, because the gateway downloads enrolment photos from it.
-2. Broker certificate: copy `fullchain.pem` and `privkey.pem` for `DOMAIN` into `mosquitto/certs/` (gitignored). Caddy's own certificate is inside its volume, under `/data/caddy/certificates/`, or get one with certbot.
-3. Create a password for each broker user (`api`, `bridge`, `node`, `gateway`). They must match `.env` and the devices.
-   ```sh
-   docker run --rm -v ./mosquitto:/m eclipse-mosquitto:2.0.20 sh -c      'for u in api bridge node gateway; do mosquitto_passwd -b /m/passwd $u <password>; done;
-      chown -R 1883:1883 /m; chmod 600 /m/passwd /m/acl'
-   ```
-4. `docker compose --profile cloud --profile real up -d --build`. This starts the database, API, Caddy, broker and bridge.
-5. Open only ports 80, 443 and 8883 (MQTT over TLS). Port 1883 stays inside Docker.
+**Step-by-step guide for the broker, the Pi gateway and a test for every MQTT topic: [mqtt.md](mqtt.md).** In short:
+
+1. Do the mock-mode steps above. `API_URL` must be the public HTTPS address, because the gateway downloads enrolment photos from it.
+2. Give each broker user (`api`, `bridge`, `node`, `gateway`) its own random password. The `api` and `bridge` passwords go in `.env` (`MQTT_PASSWORD`, `MQTT_BRIDGE_PASSWORD`), the other two on the devices (mqtt.md, step 2.2).
+3. Broker certificate: `sudo sh mosquitto/sync-cert.sh` copies Caddy's certificate for `DOMAIN` into `mosquitto/certs/` (gitignored). Run it daily from cron so the broker follows Caddy's renewals (mqtt.md, step 2.3).
+4. Open port 8883 (MQTT over TLS). Port 1883 stays inside Docker.
+5. Delete `MOCK_MODE` from `.env`, then `docker compose --profile cloud --profile real up -d --build`. This starts the database, API, Caddy, broker and bridge.
 
 The ESP32 node and the Pi gateway connect to `<DOMAIN>:8883`, each with its own broker username and password.
 
@@ -175,8 +175,9 @@ To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` bl
 - [ ] The face model and camera on the Pi (see the `Gateway` branch). The gateway's MQTT and enrolment plumbing works, but `embed()` is a stub.
 
 **Deployment**
-- [ ] Choose the cloud VM and deploy (see "Deploying to the cloud"). HTTPS is ready: Caddy in `--profile cloud`.
-- [ ] Automatic certificate renewal for the broker (Let's Encrypt certificates last 90 days). Restart mosquitto after each renewal.
+- [x] Cloud VM: AWS Lightsail, running mock mode with real Discord sign-in behind Caddy's HTTPS ([setup.md](setup.md)).
+- [x] Broker certificate renewal: `mosquitto/sync-cert.sh` from a daily cron job copies Caddy's renewed certificate and restarts the broker ([mqtt.md](mqtt.md), step 2.3).
+- [ ] Switch the VM to the real locker and connect the Pi gateway ([mqtt.md](mqtt.md), sections 2 to 4).
 - [ ] The ESP32 node firmware has to connect with TLS to port 8883 (it used plain 1883 on the LAN before).
 
 Tip: some Windows machines reserve ports 8000 and 8883, so run the API on 9000 locally. A Linux host doesn't have this problem.

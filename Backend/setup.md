@@ -31,7 +31,7 @@ Commands marked **[VM]** run in the VM's terminal (Lightsail → your instance �
 4. **Plan type:** General purpose → **2 GB RAM** (about $12/month). 4 GB is not needed for this stack.
 5. Name it `vault` and create it.
 6. **Static IP:** Lightsail → **Networking → Create static IP**, attach it to `vault`, name it `vault-ip`. Write down the IP. Without it, the address changes on every stop and start.
-7. **Firewall:** instance → **Networking** → **IPv4 Firewall**. Keep SSH (22) and HTTP (80). Add **HTTPS (443)**. HTTP and HTTPS must stay open to any address; if you get "At least one source IP address…", untick *Restrict to IP address* on that rule. For the real locker, also add **Custom TCP 8883** (MQTT over TLS).
+7. **Firewall:** instance → **Networking** → **IPv4 Firewall**. Keep SSH (22) and HTTP (80). Add **HTTPS (443)**. HTTP and HTTPS must stay open to any address; if you get "At least one source IP address…", untick *Restrict to IP address* on that rule. For the real locker, also add **Custom TCP 8883** (MQTT over TLS, see [mqtt.md](mqtt.md)).
 8. **Billing alert:** AWS Billing → **Budgets** → create a budget (for example $10). Lightsail bills even while an instance is stopped.
 
 ## 3. Install the software
@@ -159,6 +159,8 @@ docker image prune -f                        # frees disk used by old images
 curl https://$IP.sslip.io/api/health/mode
 ```
 
+On the real locker (after [mqtt.md](mqtt.md)), use `--profile cloud --profile real` in these commands, so the broker and bridge are rebuilt too.
+
 Database changes: `schema.sql` only runs when the database is first created. If an update changes the schema, the README or commit message will say how to migrate; on a mock-mode demo the simplest answer is the reset above.
 
 **Roll back** a bad update:
@@ -220,12 +222,6 @@ Prices change, so check the Lightsail pricing page. As a guide: the 2 GB plan is
 
 ## 11. Moving from mock mode to the real locker
 
-1. Delete `MOCK_MODE` from `.env`. Fill in the Discord values and `SUPERADMIN_DISCORD_ID`. Set strong `MQTT_PASSWORD` and `MQTT_BRIDGE_PASSWORD`.
-2. Broker certificate: put `fullchain.pem` and `privkey.pem` for `DOMAIN` into `mosquitto/certs/` (gitignored). Let's Encrypt certificates last 90 days, so plan a renewal and restart `mosquitto` after each one.
-3. Broker passwords for `api`, `bridge`, `node` and `gateway`: see "Real locker" in the README for the `mosquitto_passwd` command.
-4. Open port **8883** in the Lightsail firewall.
-5. `docker compose --profile cloud --profile real up -d --build`.
-6. Point the ESP32 node and the Pi gateway at `<DOMAIN>:8883`, each with its own broker user.
-7. The database then holds real data: turn on automatic snapshots and start taking dumps (section 8).
+Follow **[mqtt.md](mqtt.md)**. It sets up the broker (passwords, certificate, port 8883), connects the Pi gateway, switches the backend to real mode, and tests every topic. Once the database holds real data, turn on automatic snapshots and start taking dumps (section 8).
 
 The remaining open items are in the README's "To be done" list.
