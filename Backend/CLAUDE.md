@@ -1,0 +1,29 @@
+# Backend (branch `Backend`)
+
+FastAPI API + bridge (the locker state machine) + PostgreSQL/TimescaleDB + Mosquitto config, deployed together on a cloud VM with Docker. Specs live outside this repo in the project's `docs/` folder (`1-backend-requirements.md`, `mqtt-topics.md`, `schema.sql`). Read the relevant spec before changing behaviour.
+
+## Commands (run from this folder)
+- DB: `docker compose up -d db`. Reset the seed with `docker compose down -v && docker compose up -d db`.
+- API in mock mode: `uv run --env-file .env uvicorn app.main:app --port 9000`. Port 9000 because this Windows machine reserves 7994–8893.
+- Unit tests: `uv run pytest`.
+- End to end: `uv run python tests/smoke_mock.py http://localhost:9000`. It needs a **fresh seed** and the running mock API. It locks the caller's IP out of courier codes for 15 min on purpose (reset the DB to clear it).
+- Real stack: `docker compose --profile real up -d`. Needs `mosquitto/passwd` and `mosquitto/certs/` (both gitignored).
+
+## Architecture rules
+- The API never commands hardware. It publishes `locker/web/request`; only the bridge (`app/bridge.py`) publishes `locker/node/cmd` and `locker/gateway/*` commands, and owns compartment state.
+- Outcomes flow back as `locker/event/*`. `app/main.py:relay` maps them to SSE channels (`user:<id>`, `drop:<order>`, `pickup:<order>`, `admin`). In-app notifications go through `pg_notify`.
+- Raw SQL with asyncpg (`app/db.py` helpers). No ORM. `schema.sql` here is a **copy** of `docs/schema.sql`: change both.
+- Errors are always `ApiError(status, code, message, **extra)` → `{"error": {code, message, ...}}`. The frontend branches on `code`.
+- Phone enrolment: photos stay in API memory behind a one-time `/api/gateway/enrol/{token}` link that the Pi pulls. Never write photos to disk, the DB or MQTT.
+- Face consent: `consent_at` is set only when photos are actually sent.
+
+## Mock mode
+Everything mock lives in `app/mock/` and is loaded only by the `if settings.MOCK_MODE` block at the end of `app/main.py`. Nothing else may import it. It must stay deletable in one step. The fake node/gateway speak the real MQTT payloads, so the real bridge runs unchanged. When you add a flow, add its scenario to `app/mock/hardware.py` and a check to `tests/smoke_mock.py`.
+
+## Gotchas
+- aiomqtt doesn't run on the Windows Proactor loop. Real (non-mock) mode only runs on Linux/Docker.
+- Settings come from `os.environ` (`app/settings.py`); `uv run --env-file .env` loads them. Tuning knobs (`TTL_S`, `PRESENT_G`, …) are for real hardware, so keep them configurable.
+- `rate_limit` and the enrolment photo store are in-memory: one API process only.
+
+## Style
+Smallest change that works: stdlib and existing deps first, no new abstractions. Mark a deliberate shortcut with a `ponytail:` comment naming its limit. Non-trivial logic gets one runnable check (pure functions in `tests/test_bridge.py`, flows in the smoke test). Commit one purpose per commit, and keep the README's "To be done" list current.
