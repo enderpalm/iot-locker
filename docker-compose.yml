@@ -1,0 +1,59 @@
+# `docker compose up -d`                    -> db + api (set MOCK_MODE=1 in .env to run with no hardware)
+# `docker compose --profile hardware up -d` -> also mosquitto + bridge, for the real node and gateway
+services:
+  db:
+    image: timescale/timescaledb:2.17.2-pg16
+    environment:
+      POSTGRES_USER: vault
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-vault}
+      POSTGRES_DB: vault
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../docs/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    ports: ["127.0.0.1:5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vault -d vault"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://vault:${DB_PASSWORD:-vault}@db:5432/vault
+      MQTT_HOST: mosquitto
+      MQTT_USER: api
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=*
+    ports: ["8000:8000"]   # tailscale funnel points here
+    depends_on:
+      db: {condition: service_healthy}
+    restart: unless-stopped
+
+  bridge:
+    profiles: [hardware]
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://vault:${DB_PASSWORD:-vault}@db:5432/vault
+      MQTT_HOST: mosquitto
+      MQTT_USER: bridge
+      MQTT_PASSWORD: ${MQTT_BRIDGE_PASSWORD:-}
+    command: python -m app.bridge
+    depends_on:
+      db: {condition: service_healthy}
+      mosquitto: {condition: service_started}
+    restart: unless-stopped
+
+  mosquitto:
+    profiles: [hardware]
+    image: eclipse-mosquitto:2.0.20
+    volumes:
+      - ./mosquitto:/mosquitto/config:ro
+      - mqttdata:/mosquitto/data
+    ports: ["1883:1883"]   # LAN only for the ESP32 boards; never put this behind the funnel
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  mqttdata:
