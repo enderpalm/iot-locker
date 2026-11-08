@@ -1,6 +1,6 @@
 # Anti-Fanum Tax Vault: backend
 
-This is the server for the smart parcel locker. It does three jobs:
+This is the server for the smart parcel locker. It runs on a cloud host, together with the MQTT broker. The locker's own devices (the ESP32 node and the Raspberry Pi gateway in the `Gateway` branch) connect out to it, so nothing has to connect in to the locker. It does three jobs:
 
 1. **Web API** for the website. People sign in, create orders, get notifications, and the courier and pickup pages run through it.
 2. **Bridge**, the "brain" of the locker. It decides which compartment to use, sends the unlock commands to the hardware, and watches the weight and door sensors to tell when a parcel went in or came out.
@@ -19,6 +19,7 @@ You don't need any hardware to work on it. **Mock mode** fakes the locker so the
 
 - The API never talks to the hardware directly. It asks the bridge, and the bridge is the only thing allowed to send hardware commands.
 - When something happens, like a parcel being stored, the bridge publishes an event. The API passes it to the website as a live update (Server-Sent Events).
+- The Pi gateway does the face recognition. For phone enrolment the API can't reach the Pi, so the Pi pulls the photos: the API holds them in memory behind a one-time 2-minute link, the bridge sends that link to the gateway over MQTT, and the gateway downloads them, keeps only face embeddings, and reports back. Photos never go over MQTT or touch disk.
 - In mock mode the MQTT broker is replaced by an in-memory queue. The real bridge runs inside the API process, talking to a fake locker.
 
 The specs it was built from (the MQTT topics, requirements and schema) live in the project's `docs/` folder, which is outside this repo. `schema.sql` here is a copy of `docs/schema.sql`, so if you change one, change the other.
@@ -105,16 +106,22 @@ schema.sql       database tables, applied when the db container is created
 - `DISCORD_*` and `SUPERADMIN_DISCORD_ID` come from the Discord developer portal and your own Discord user ID.
 - Tuning knobs such as `TTL_S` (seconds a door stays unlocked) and `PRESENT_G` (grams that count as "a parcel is there") can be changed without touching code. Real scales and doors may need them adjusted.
 
-## Running on the real locker (Raspberry Pi)
+## Deploying to the cloud
 
-1. Create a password for each broker user (`api`, `bridge`, `node`, `gateway`). They must match `.env` and the devices.
+This assumes a Linux VM with Docker (any VPS). The broker needs its own public TCP port, which most web-app hosting services can't provide.
+
+1. Point a domain at the VM, for example `locker.example.com`. Then get a certificate for it (Let's Encrypt works) and copy `fullchain.pem` and `privkey.pem` into `mosquitto/certs/`. That folder is gitignored.
+2. Create a password for each broker user (`api`, `bridge`, `node`, `gateway`). They must match `.env` and the devices.
    ```sh
-   docker run --rm -v ./mosquitto:/m eclipse-mosquitto:2.0.20 sh -c \
-     'for u in api bridge node gateway; do mosquitto_passwd -b /m/passwd $u <password>; done;
-      chown 1883:1883 /m/passwd /m/acl; chmod 600 /m/passwd /m/acl'
+   docker run --rm -v ./mosquitto:/m eclipse-mosquitto:2.0.20 sh -c      'for u in api bridge node gateway; do mosquitto_passwd -b /m/passwd $u <password>; done;
+      chown -R 1883:1883 /m; chmod 600 /m/passwd /m/acl'
    ```
-2. In `.env`, delete `MOCK_MODE` and fill in the Discord, JWT and MQTT values.
-3. Run `docker compose --profile hardware up -d`. It starts the database, API, MQTT broker and bridge.
+3. In `.env`, delete `MOCK_MODE` and fill in the Discord, JWT and MQTT values. Set `API_URL` to the public HTTPS address, because the gateway downloads enrolment photos from it.
+4. Run `docker compose --profile real up -d`. It starts the database, API, MQTT broker and bridge.
+5. Put an HTTPS reverse proxy (Caddy or nginx) in front of the API. The API only listens on `127.0.0.1:8000`.
+6. Open only ports 443 (website and API) and 8883 (MQTT over TLS) in the firewall. Port 1883 stays inside Docker and is used only by the api and bridge.
+
+The ESP32 node and the Pi gateway connect to `locker.example.com:8883`, each with its own broker username and password.
 
 Real mode needs Linux, because the MQTT library doesn't run on Windows' default event loop. On Windows, run it through Docker.
 
@@ -127,13 +134,16 @@ To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` bl
 - [ ] Face pickup in the bridge. It currently logs gateway face results but never unlocks on a match. The mock scenarios `pickup_face_ok` and `pickup_liveness_fail` return 501 until this is built.
 - [ ] Face enrolment with the Pi camera (`enrol.start`). Only logged for now. The mock scenarios `enrol_pi_ok` and `enrol_pi_failed` return 501.
 - [ ] Grafana dashboards for the sensor history.
+- [ ] The face model and camera on the Pi (see the `Gateway` branch). The gateway's MQTT and enrolment plumbing works, but `embed()` is a stub.
 
 **Deployment**
-- [ ] Tailscale Funnel, so the website on Vercel can reach the API on the Pi.
-- [ ] TLS on the MQTT broker (see the note in `mosquitto/mosquitto.conf`).
-- [ ] The compose file publishes the API on port 8000. That's fine on the Pi, but this Windows machine reserves 8000, so use 9000 locally.
+- [ ] Choose the cloud VM and domain, and set up the HTTPS reverse proxy.
+- [ ] Automatic certificate renewal for the broker (Let's Encrypt certificates last 90 days). Restart mosquitto after each renewal.
+- [ ] The ESP32 node firmware has to connect with TLS to port 8883 (it used plain 1883 on the LAN before).
+- [ ] This Windows machine reserves ports 8000 and 8883, so run the API on 9000 locally. A Linux host doesn't have this problem.
 
 **Known limits** (fine for one locker, revisit if it grows)
+- [ ] Enrolment photos waiting for the gateway are held in API memory, so this only works with one API process.
 - [ ] The rate limiter lives in memory, so it resets on restart and isn't shared between API copies.
 - [ ] Live updates don't resend missed events after a reconnect (`Last-Event-ID`). The drop page gets one catch-up event when it connects; other pages should re-fetch on reconnect.
 - [ ] The SSE login token is passed as `?access_token=` because browsers can't add headers to `EventSource`. It can end up in access logs.

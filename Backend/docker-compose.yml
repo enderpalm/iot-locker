@@ -1,5 +1,5 @@
-# `docker compose up -d`                    -> db + api (set MOCK_MODE=1 in .env to run with no hardware)
-# `docker compose --profile hardware up -d` -> also mosquitto + bridge, for the real node and gateway
+# `docker compose up -d`                -> db + api (set MOCK_MODE=1 in .env to run with no hardware)
+# `docker compose --profile real up -d` -> also mosquitto + bridge, for the real locker (cloud host)
 services:
   db:
     image: timescale/timescaledb:2.17.2-pg16
@@ -25,13 +25,13 @@ services:
       MQTT_HOST: mosquitto
       MQTT_USER: api
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=*
-    ports: ["8000:8000"]   # tailscale funnel points here
+    ports: ["127.0.0.1:8000:8000"]   # the host's HTTPS reverse proxy points here
     depends_on:
       db: {condition: service_healthy}
     restart: unless-stopped
 
   bridge:
-    profiles: [hardware]
+    profiles: [real]
     build: .
     env_file: .env
     environment:
@@ -46,12 +46,12 @@ services:
     restart: unless-stopped
 
   mosquitto:
-    profiles: [hardware]
+    profiles: [real]
     image: eclipse-mosquitto:2.0.20
     volumes:
       - ./mosquitto:/mosquitto/config:ro
       - mqttdata:/mosquitto/data
-    ports: ["1883:1883"]   # LAN only for the ESP32 boards; never put this behind the funnel
+    ports: ["8883:8883"]   # TLS only; 1883 stays inside the Docker network
     restart: unless-stopped
 
 volumes:
