@@ -27,6 +27,61 @@ async def notify(user_id: int, type: str, title: str, body: str | None = None,
     return n
 
 
+ALERTS = {"forced_door": "Door forced open", "door_left_open": "Door left open", "interlock_fault": "Interlock fault",
+          "tamper": "Tamper detected", "face_failures": "Repeated face failures", "bad_codes": "Repeated wrong codes",
+          "no_weight": "Door closed but no parcel weight", "liveness_unavailable": "Liveness service unavailable"}
+DEVICES = {"node": "Sensor node", "gateway": "Gateway", "bridge": "Bridge"}
+
+
+# ---- channel messages: pure text (tested in tests/test_notify.py). IDs only, never names. ----
+def alert_text(m: dict) -> str:
+    door = f" at `{m['door']}`" if m.get("door") else ""
+    detail = f": {m['detail']}" if m.get("detail") else ""
+    return f"🚨 **{ALERTS.get(m.get('type'), m.get('type'))}**{door}{detail}"
+
+
+def order_text(m: dict) -> str:
+    where = f", compartment {m['compartment']}" if m.get("compartment") else ""
+    return f"📦 Order #{m['order_id']} {str(m['status']).replace('_', ' ')} (user #{m['user_id']}{where})"
+
+
+def admin_text(type: str, actor_id: int, order_id: int | None = None, **detail) -> str:
+    extra = "".join(f", {k.replace('_id', '')} #{v}" if k.endswith("_id") else f", {k} {v}"
+                    for k, v in detail.items())
+    return f"🛠️ Admin #{actor_id}: {type.removeprefix('admin.').replace('_', ' ')}" +         (f", order #{order_id}" if order_id else "") + extra
+
+
+def device_text(dev: str, online: bool) -> str:
+    return f"{'🟢' if online else '🔴'} {DEVICES.get(dev, dev)} {'online' if online else 'offline'}"
+
+
+def channel(kind: str, text: str):
+    """Post to the log or alert channel. Detached and best effort: Discord never blocks a door action.
+    ponytail: no queue, a burst past Discord's rate limit loses messages after 3 tries."""
+    cid = {"log": settings.DISCORD_LOG_CHANNEL_ID, "alert": settings.DISCORD_ALERT_CHANNEL_ID}[kind]
+    if settings.DISCORD_BOT_TOKEN and cid:
+        t = asyncio.create_task(_post(cid, text))
+        _tasks.add(t)
+        t.add_done_callback(_tasks.discard)
+
+
+async def _post(channel_id: str, text: str):
+    headers = {"Authorization": f"Bot {settings.DISCORD_BOT_TOKEN}"}
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(base_url="https://discord.com/api", headers=headers, timeout=10) as h:
+                r = await h.post(f"/channels/{channel_id}/messages", json={"content": text[:2000],
+                                                                       "allowed_mentions": {"parse": []}})
+            if r.status_code == 429:
+                await asyncio.sleep(float(r.json().get("retry_after", 2)))
+                continue
+            r.raise_for_status()
+            return
+        except httpx.HTTPError as e:
+            log.warning("discord channel post failed: %s", str(e)[:200])
+            await asyncio.sleep(2 ** attempt)
+
+
 async def _discord_dm(notification_id, discord_id, title, body, link):
     # A Discord failure never blocks a door action: this runs detached, 3 tries, result recorded on the row.
     text = "\n".join(x for x in (f"**{title}**", body, link) if x)

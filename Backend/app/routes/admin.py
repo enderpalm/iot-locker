@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app import bus, db, settings, sse
 from app.auth import ApiError, hash_token, new_token, require
-from app.notify import notify
+from app.notify import admin_text, channel, notify
 from app.routes.me import delete_face, has_waiting
 
 router = APIRouter(prefix="/api")
@@ -47,6 +47,7 @@ def health_status(online: bool, last_seen: datetime | None, now: datetime, stale
 async def _audit(type: str, actor: dict, order_id: int | None = None, **detail):
     await db.execute("INSERT INTO events (type, order_id, actor_id, detail) VALUES ($1, $2, $3, $4)",
                      type, order_id, actor["id"], detail)
+    channel("log", admin_text(type, actor["id"], order_id, **detail))
 
 
 async def _target(user_id: int, actor: dict) -> dict:

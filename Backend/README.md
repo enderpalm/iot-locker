@@ -104,6 +104,10 @@ schema.sql       database tables, applied when the db container is created
 - `FRONTEND_URL` is where the website runs. It's used for CORS and login redirects.
 - `API_URL` is this server's public address. Discord sends people back to `API_URL/api/auth/discord/callback`.
 - `DISCORD_*` and `SUPERADMIN_DISCORD_ID` come from the Discord developer portal and your own Discord user ID.
+- `DISCORD_LOG_CHANNEL_ID` and `DISCORD_ALERT_CHANNEL_ID` are server channels the bot posts to (Developer Mode on, right-click the channel, Copy Channel ID). The bot needs View Channel and Send Messages there. Empty turns a channel off.
+  - Log: bridge started, orders stored, collected or taken out, late and overdue parcels, admin actions, devices coming back online.
+  - Alerts: security alerts (forced door, tamper, wrong codes, ...) and the node, gateway or bridge going offline.
+  - Messages use order and user numbers only, never names.
 - Tuning knobs such as `TTL_S` (seconds a door stays unlocked) and `PRESENT_G` (grams that count as "a parcel is there") can be changed without touching code. Real scales and doors may need them adjusted.
 
 ## Deploying to the cloud
@@ -134,6 +138,7 @@ To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` bl
 - [ ] Face pickup in the bridge. It currently logs gateway face results but never unlocks on a match. The mock scenarios `pickup_face_ok` and `pickup_liveness_fail` return 501 until this is built.
 - [ ] Pi-camera enrolment: the API, bridge and mock are done (`gateway/enrol/cmd capture`). The real gateway doesn't handle `capture` yet, and the bridge doesn't refuse while the camera is busy with a pickup.
 - [ ] Health: the Discord bot shows `ok` whenever a token is set, without checking that Discord accepts it. Device status changes aren't pushed on `/api/events/admin` yet, so the health page has to re-fetch.
+- [ ] Discord channel posts have no queue: a burst past Discord's rate limit loses messages after 3 tries. A stopped bridge is noticed by the API's minute job, so the alert can take up to 90 s.
 - [ ] Grafana dashboards for the sensor history.
 - [ ] The face model and camera on the Pi (see the `Gateway` branch). The gateway's MQTT and enrolment plumbing works, but `embed()` is a stub.
 

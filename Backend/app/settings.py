@@ -13,6 +13,8 @@ DISCORD_CLIENT_ID = e("DISCORD_CLIENT_ID", "")
 DISCORD_CLIENT_SECRET = e("DISCORD_CLIENT_SECRET", "")
 DISCORD_BOT_TOKEN = e("DISCORD_BOT_TOKEN", "")
 SUPERADMIN_DISCORD_ID = e("SUPERADMIN_DISCORD_ID", "")
+DISCORD_LOG_CHANNEL_ID = e("DISCORD_LOG_CHANNEL_ID", "")      # status and activity log (IDs only, no names)
+DISCORD_ALERT_CHANNEL_ID = e("DISCORD_ALERT_CHANNEL_ID", "")  # security alerts and devices going down
 
 MQTT_HOST = e("MQTT_HOST", "localhost")
 MQTT_PORT = int(e("MQTT_PORT", "1883"))

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from app import bus, db, settings
 from app.auth import new_token
-from app.notify import notify
+from app.notify import alert_text, channel, device_text, notify, order_text
 
 log = logging.getLogger("bridge")
 
@@ -93,6 +93,7 @@ async def _log(type, order_id=None, compartment=None, actor_id=None, **detail):
 
 
 async def _order_event(order_id, status, user_id, compartment, **extra):
+    channel("log", order_text({"order_id": order_id, "status": status, "user_id": user_id, "compartment": compartment}))
     await bus.publish("locker/event/order", {"order_id": order_id, "status": status, "user_id": user_id,
                                               "compartment": compartment, **extra})
 
@@ -166,7 +167,7 @@ async def on_request(_topic, m):
             await bus.publish("locker/gateway/enrol/cmd", {"request_id": m["request_id"], "cmd": "fetch",
                                                             "user_id": m["user_id"], "url": m["url"]})
         else:   # admin at the desk: the gateway takes 5 shots with the Pi camera
-            # ponytail: doesn't refuse while the camera is busy with a pickup (mqtt-topics �4b), add with the camera loop
+            # ponytail: doesn't refuse while the camera is busy with a pickup (mqtt-topics §4b), add with the camera loop
             await bus.publish("locker/gateway/enrol/cmd", {"request_id": m["request_id"], "cmd": "capture",
                                                             "user_id": m["user_id"], "frames": 5})
     else:
@@ -310,6 +311,9 @@ async def _collected(job: Job):
 # ---- status, alerts, gateway readings --------------------------------------
 async def on_status(topic, m):
     dev = topic.split("/")[1]   # node | gateway
+    was = await db.fetchval("SELECT online FROM device_status WHERE device = $1", dev)
+    if was != bool(m.get("online")):
+        channel("log" if m.get("online") else "alert", device_text(dev, bool(m.get("online"))))
     await db.execute("UPDATE device_status SET online = $2, last_seen = now(), detail = $3 WHERE device = $1",
                      dev, bool(m.get("online")), m)
     if dev == "gateway":
@@ -323,6 +327,7 @@ async def on_alert(topic, m):
     try:
         await db.execute("INSERT INTO alerts (type, door, detail) VALUES ($1, $2, $3)",
                          topic.split("/")[2], m.get("door"), m.get("detail"))
+        channel("alert", alert_text({**m, "type": topic.split("/")[2]}))
     except Exception:
         log.exception("bad alert %s", m)
 
@@ -368,6 +373,7 @@ async def attach():
                         ("locker/alert/+", on_alert)):
         await bus.subscribe(pattern, fn)
     asyncio.create_task(heartbeat())
+    channel("log", "🟢 Bridge started")
     await publish_waiting()
 
 
