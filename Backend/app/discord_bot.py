@@ -124,13 +124,15 @@ async def _stats_loop():
     if not home:
         return
     async with _bot_http() as h:
-        try:
-            guild = (await h.get(f"/channels/{home}")).raise_for_status().json()["guild_id"]
-        except Exception as e:
-            return log.warning("status channels off, can't read the log channel: %s", e)
-        chans = None   # [[channel id, name shown now], ...] in STAT_KEYS order
+        guild, chans = None, None   # chans: [[channel id, name shown now], ...] in STAT_KEYS order
         while True:
             try:
+                if not guild:   # retried each round, so granting View Channel later is enough
+                    r = await h.get(f"/channels/{home}")
+                    if r.status_code in (403, 404):
+                        raise RuntimeError(f"can't read the log channel {home} ({r.status_code}): give the bot "
+                                           "View Channel there, and check it is in that channel's server")
+                    guild = r.raise_for_status().json()["guild_id"]
                 names = stat_names(await db.fetch("SELECT compartment, state FROM v_locker_now ORDER BY compartment"))
                 chans = chans or await _stat_channels(h, guild, names)
                 for ch, name in zip(chans, names):
