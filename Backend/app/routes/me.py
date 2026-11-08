@@ -1,7 +1,9 @@
+import asyncio
+import secrets
+import time
 import uuid
 from typing import Annotated
 
-import httpx
 from fastapi import APIRouter, Depends
 from fastapi.sse import EventSourceResponse
 from pydantic import BaseModel, Field, StringConstraints
@@ -34,24 +36,55 @@ def profile(u: dict) -> dict:
     return {k: u[k] for k in keys} | {"banned": is_banned(u)}
 
 
+ENROL_WAIT_S = 30    # how long the API waits for the gateway's answer
+FETCH_TTL_S = 120    # how long the gateway has to download the photos
+_photos: dict[str, tuple[int, list[str], float]] = {}   # fetch token -> (user_id, photos, expires)
+_waiting: dict[str, asyncio.Future] = {}                 # request_id -> gateway result
+
+
 async def enrol_photos(user_id: int, photos: list[str]) -> int:
-    """Forward photos to the gateway's internal endpoint. Held in memory for this call only."""
+    """The Pi can't be reached from the cloud, so it pulls: hold the photos in memory, send the gateway a
+    one-time URL through the bridge, and wait for its enrol/progress answer. Photos never touch disk or MQTT.
+    ponytail: in-memory, one API process (same ceiling as rate_limit). Use a shared store if the API scales out."""
+    now = time.monotonic()
+    for k in [k for k, v in _photos.items() if v[2] < now]:
+        del _photos[k]
+    token, rid = secrets.token_urlsafe(32), str(uuid.uuid4())
+    _photos[token] = (user_id, photos, now + FETCH_TTL_S)
+    fut = _waiting[rid] = asyncio.get_running_loop().create_future()
     try:
-        async with httpx.AsyncClient(timeout=30) as h:
-            r = await h.post(f"{settings.GATEWAY_URL}/enrol", json={"user_id": user_id, "photos": photos})
-            r.raise_for_status()
-            stored = r.json().get("stored", 0)
-    except httpx.HTTPError:
+        await bus.publish("locker/web/request", {
+            "request_id": rid, "type": "enrol.start", "user_id": user_id, "source": "phone",
+            "url": f"{settings.API_URL}/api/gateway/enrol/{token}"})
+        m = await asyncio.wait_for(fut, ENROL_WAIT_S)
+    except (bus.BrokerDown, TimeoutError):
+        raise ApiError(502, "gateway_unavailable", "Face setup is not reachable right now. Try again later.")
+    finally:
+        _waiting.pop(rid, None)
+        _photos.pop(token, None)
+    stored = m.get("stored") or 0
+    if m["state"] == "failed" and m.get("reason") != "no_face_found":
         raise ApiError(502, "gateway_unavailable", "Face setup is not reachable right now. Try again later.")
     if not stored:
         raise ApiError(422, "no_face_found", "We could not find a face in those photos. Please retake them.")
     await db.execute("UPDATE users SET face_enrolled = true WHERE id = $1", user_id)
-    try:
-        await bus.publish("locker/web/request", {"request_id": str(uuid.uuid4()), "type": "enrol.start",
-                                                 "user_id": user_id, "source": "phone"})
-    except bus.BrokerDown:
-        pass  # the log line is nice to have; enrolment already succeeded
     return stored
+
+
+def enrol_result(m: dict):
+    """Called by main.relay for locker/event/enrol."""
+    f = _waiting.get(m.get("request_id"))
+    if f and not f.done() and m.get("state") in ("done", "failed"):
+        f.set_result(m)
+
+
+@router.get("/gateway/enrol/{token}")
+async def gateway_fetch(token: str):
+    """The gateway downloads the photos once. The random, short-lived, one-time token is the credential."""
+    v = _photos.pop(token, None)
+    if not v or v[2] < time.monotonic():
+        raise ApiError(410, "link_used", "This enrolment link is used or expired.")
+    return {"user_id": v[0], "photos": v[1]}
 
 
 async def delete_face(user_id: int):

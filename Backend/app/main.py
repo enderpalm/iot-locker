@@ -24,6 +24,10 @@ async def relay(topic: str, m: dict):
         sse.push(f"{m['flow']}:{m['order_id']}", m["result"], m)
     elif kind == "order" and m.get("user_id"):
         sse.push(f"user:{m['user_id']}", "order_status", m)
+    elif kind == "enrol":
+        me.enrol_result(m)
+        if m.get("user_id"):
+            sse.push(f"user:{m['user_id']}", "enrol_progress", m)
     elif kind == "compartment":
         sse.push("admin", "compartment", m)
     elif topic.startswith("locker/alert/"):

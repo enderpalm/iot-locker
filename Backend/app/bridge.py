@@ -2,7 +2,8 @@
 Run it as `python -m app.bridge`. Mock mode runs it in-process via `attach()`.
 
 Flows covered: courier drop, pickup by link, admin takeout, face.delete passthrough, telemetry writer.
-ponytail: face pickup (gateway/face) and Pi enrolment are only logged, add the unlock path when the gateway exists."""
+Phone enrolment: enrol.start with a url -> gateway/enrol/cmd fetch, gateway/enrol/progress -> event/enrol.
+ponytail: face pickup (gateway/face) and Pi-camera enrolment are only logged, add the unlock path when the gateway exists."""
 import asyncio
 import logging
 import time
@@ -159,7 +160,11 @@ async def on_request(_topic, m):
         await bus.publish("locker/gateway/enrol/cmd", {"request_id": m["request_id"], "cmd": "delete",
                                                         "user_id": m["user_id"]})
     elif t == "enrol.start":
-        await _log("enrol.start", detail_user=m.get("user_id"))  # ponytail: Pi capture not wired yet
+        await _log("enrol.start", detail_user=m.get("user_id"))
+        if m.get("url"):   # phone photos: the gateway pulls them from the API
+            await bus.publish("locker/gateway/enrol/cmd", {"request_id": m["request_id"], "cmd": "fetch",
+                                                            "user_id": m["user_id"], "url": m["url"]})
+        # ponytail: Pi-camera capture (no url) is only logged until the gateway supports it
     else:
         log.warning("unknown request %s", t)
 
@@ -334,6 +339,12 @@ async def on_face(_topic, m):
                      bool(m.get("match")), lv.get("result", "skipped"), lv.get("score"), lv.get("latency_ms"))
 
 
+async def on_enrol_progress(_topic, m):
+    await bus.publish("locker/event/enrol", {k: m.get(k) for k in
+                                             ("request_id", "user_id", "state", "stored", "step", "of", "hint",
+                                              "reason")})
+
+
 async def heartbeat():
     while True:
         await db.execute("UPDATE device_status SET online = true, last_seen = now() WHERE device = 'bridge'")
@@ -349,7 +360,8 @@ async def attach():
                         ("locker/node/door", on_door), ("locker/node/telemetry", on_telemetry),
                         ("locker/node/status", on_status), ("locker/gateway/status", on_status),
                         ("locker/gateway/presence", on_env), ("locker/gateway/light", on_env),
-                        ("locker/gateway/face", on_face), ("locker/alert/+", on_alert)):
+                        ("locker/gateway/face", on_face), ("locker/gateway/enrol/progress", on_enrol_progress),
+                        ("locker/alert/+", on_alert)):
         await bus.subscribe(pattern, fn)
     asyncio.create_task(heartbeat())
     await publish_waiting()

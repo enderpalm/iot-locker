@@ -19,8 +19,6 @@ MQTT_PORT = int(e("MQTT_PORT", "1883"))
 MQTT_USER = e("MQTT_USER", "")
 MQTT_PASSWORD = e("MQTT_PASSWORD", "")
 
-GATEWAY_URL = e("GATEWAY_URL", "http://gateway:8080")  # internal POST /enrol
-
 # Tuning knobs (mqtt-topics.md §5). Tune these on the real hardware.
 TTL_S = int(e("TTL_S", "60"))
 PRESENT_G = float(e("PRESENT_G", "20"))   # parcel = this many grams above empty

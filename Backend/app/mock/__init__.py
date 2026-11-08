@@ -9,7 +9,7 @@ from typing import Literal
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from app import bridge, bus, db, jobs, settings
+from app import bridge, bus, db, jobs
 from app.auth import ApiError, make_jwt, user_jwt
 from app.mock import hardware
 
@@ -98,17 +98,6 @@ async def advance(body: AdvanceIn):
     return {"advanced_hours": h}
 
 
-class EnrolIn(BaseModel):
-    user_id: int
-    photos: list[str]
-
-
-@router.post("/gateway/enrol")
-async def fake_gateway_enrol(body: EnrolIn):
-    await asyncio.sleep(hardware.delay())
-    return {"stored": 0 if hardware.SCENARIO == "enrol_phone_failed" else len(body.photos)}
-
-
 async def _seed():
     if await db.fetchval("SELECT count(*) FROM users"):
         return
@@ -118,7 +107,6 @@ async def _seed():
 def install(app):
     print(BANNER, flush=True)
     bus.backend = InProcessBus()
-    settings.GATEWAY_URL = f"{settings.API_URL}/api/mock/gateway"
     app.include_router(router)
     inner = app.router.lifespan_context
 

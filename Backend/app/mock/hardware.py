@@ -3,6 +3,8 @@ import asyncio
 import random
 import uuid
 
+import httpx
+
 from app import bus, db, settings
 from app.auth import ApiError
 
@@ -66,6 +68,29 @@ async def on_cmd(_topic, m):
         asyncio.create_task(_play(m["door"], m["request_id"]))
     elif m.get("cmd") == "lock":
         await _ack(m["door"], "locked", m["request_id"])
+
+
+async def _enrol_fetch(m):
+    """Fake gateway: pull the photos from the API like the real one, pretend each one embeds."""
+    await asyncio.sleep(delay())
+    try:
+        async with httpx.AsyncClient(timeout=10) as h:
+            photos = (await h.get(m["url"])).raise_for_status().json()["photos"]
+    except httpx.HTTPError:
+        return await _progress(m, "failed", reason="fetch_failed")
+    if SCENARIO == "enrol_phone_failed":
+        return await _progress(m, "failed", stored=0, reason="no_face_found")
+    await _progress(m, "done", stored=len(photos))
+
+
+async def _progress(m, state, stored=None, reason=None):
+    await bus.publish("locker/gateway/enrol/progress", {"request_id": m["request_id"], "user_id": m["user_id"],
+                                                        "state": state, "stored": stored, "reason": reason})
+
+
+async def on_enrol_cmd(_topic, m):
+    if m.get("cmd") == "fetch":
+        asyncio.create_task(_enrol_fetch(m))   # don't block the bus while the HTTP call runs
 
 
 async def _send_telemetry():
@@ -139,6 +164,7 @@ async def _status():
 
 async def start() -> list[asyncio.Task]:
     await bus.subscribe("locker/node/cmd", on_cmd)
+    await bus.subscribe("locker/gateway/enrol/cmd", on_enrol_cmd)
     await _restore_weights()
     await _status()
     return [asyncio.create_task(telemetry())]

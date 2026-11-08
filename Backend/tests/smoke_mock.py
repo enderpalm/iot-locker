@@ -90,6 +90,15 @@ r = c.post("/invite/mock-invite-token/accept", json=body, headers=pending)
 assert r.status_code == 201 and r.json()["user"]["face_enrolled"] and r.json()["user"]["first_name"] == "Dee", r.text
 assert c.post("/invite/mock-invite-token/accept", json=body, headers=login("pending")).status_code == 410
 
+# phone face enrolment: the gateway pulls the photos; a face-less set is refused; fetch links are one-time
+photos = {"photos": ["aGk="] * 3}
+c.post("/mock/scenario", json={"name": "enrol_phone_failed"}).raise_for_status()
+r = c.post("/me/face", json=photos, headers=alice)
+assert r.status_code == 422 and r.json()["error"]["code"] == "no_face_found", r.text
+c.post("/mock/scenario", json={"name": "drop_ok"}).raise_for_status()
+assert c.post("/me/face", json=photos, headers=alice).json()["stored"] == 3
+assert c.get("/gateway/enrol/not-a-token").status_code == 410
+
 # time travel: alice's seeded order 1 expires; late/overdue marks are set once
 c.post("/mock/advance", json={"hours": 25}).raise_for_status()
 assert c.get("/orders/1", headers=alice).json()["status"] == "expired"
