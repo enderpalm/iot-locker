@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { Copy, Plus, ScanFace, ShieldCheck, Trash2, X } from 'lucide-react'
+import { Copy, LogOut, Plus, ScanFace, ShieldCheck, Trash2, X } from 'lucide-react'
 import { Broc, Locker, Peek, Win } from '../art'
 import { Banner, Button, Chip, Dialog, Empty, Stepper, toast, type Status } from '../ui'
 import { API, ApiError, api, clearHash, events, readHash, setToken, useMe, useMock, type Me } from '../api'
@@ -271,6 +271,13 @@ export function Settings() {
           <Button variant="secondary" onClick={() => setEnrolling(true)}><ScanFace size={20} />{me.face_enrolled ? 'Re-enrol with my phone' : 'Set up with my phone'}</Button>
           {me.face_enrolled && <Button variant="ghost" onClick={deleteFace}>Delete face data</Button>}
         </div>}
+      </section>
+      <section className="card spread">
+        <div>
+          <h2 style={{ fontSize: '1.4rem' }}>Sign out</h2>
+          <p className="muted" style={{ margin: 0 }}>Signs you out on this browser only.</p>
+        </div>
+        <Button variant="secondary" onClick={() => { setToken(null); nav('/login', { replace: true }) }}><LogOut size={20} />Sign out</Button>
       </section>
       <section className="card card-danger stack">
         <h2 style={{ fontSize: '1.4rem' }}>Delete account</h2>
