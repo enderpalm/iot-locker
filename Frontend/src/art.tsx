@@ -10,7 +10,7 @@ const C = {
 }
 
 export type Pose = 'hello' | 'plate' | 'toss' | 'shrug' | 'hiding' | 'sleeping' | 'celebrate' | 'bouncer'
-  | 'peek' | 'think' | 'point' | 'wink' | 'sip' | 'phone'
+  | 'peek' | 'think' | 'point' | 'wink' | 'sip' | 'phone' | 'mew'
 
 /** A plate of broccoli, centred on (0,0), 100 wide. */
 function PlateShape() {
@@ -61,7 +61,7 @@ function Arm({ x, angle, className, finger }: { x: number; angle: number; classN
 
 type Look = {
   arms: [number, number] | null; eyes: 'open' | 'closed' | 'shades' | 'wink'
-  gx?: number; gy?: number; lids?: boolean; mouth: 'smirk' | 'grin' | 'flat' | 'o' | 'wavy' | 'none'
+  gx?: number; gy?: number; lids?: boolean; mouth: 'smirk' | 'grin' | 'flat' | 'o' | 'wavy' | 'none' | 'mew'
 }
 const LOOKS: Record<Pose, Look> = {
   hello: { arms: [18, -138], eyes: 'open', lids: true, mouth: 'smirk' },
@@ -78,6 +78,7 @@ const LOOKS: Record<Pose, Look> = {
   wink: { arms: [18, -104], eyes: 'wink', mouth: 'grin' },
   sip: { arms: [18, 43], eyes: 'open', gy: 2, lids: true, mouth: 'smirk' },
   phone: { arms: [18, 40], eyes: 'open', gx: 2, gy: 6, mouth: 'flat' },
+  mew: { arms: [18, -150], eyes: 'open', gx: 7, gy: -1, lids: true, mouth: 'mew' },
 }
 
 /** Broc: a broccoli floret in a sharp suit who does not look at explosions.
@@ -118,8 +119,12 @@ export function Broc({ pose = 'hello', size = 220, aura = false, className = '',
 
         {/* floret: deep copy below, main on top, flat highlights */}
         <g fill={C.greenDeep}>{FLORETS.map(([x, y, r], i) => <circle key={i} cx={x} cy={y + 8} r={r} />)}</g>
+        {pose === 'mew' && <>{/* mewing: a chiselled jaw under the floret, only the chin shows */}
+          <path d="M64 134 L100 168 L136 134 Z" fill={C.greenDeep} /><path d="M64 126 L100 160 L136 126 Z" fill={C.green} /></>}
         <g fill={C.green}>{FLORETS.map(([x, y, r], i) => <circle key={i} cx={x} cy={y} r={r} />)}</g>
         <g fill={C.greenLight}><circle cx="80" cy="30" r="8" /><circle cx="40" cy="84" r="5" /><circle cx="110" cy="20" r="6" /></g>
+
+        {pose === 'mew' && <path d="M86 146 L100 158 L114 146" fill="none" stroke={C.greenLight} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />}
 
         {L.arms && <><Arm x={74} angle={L.arms[0]} /><Arm x={126} angle={L.arms[1]} className={pose === 'hello' ? 'wave' : pose === 'shrug' ? 'shrugging' : undefined} finger={pose === 'point' || pose === 'wink'} /></>}
 
@@ -140,10 +145,16 @@ export function Broc({ pose = 'hello', size = 220, aura = false, className = '',
           : L.mouth === 'flat' ? <path d="M90 128 h20" stroke={C.dark} strokeWidth="5" strokeLinecap="round" />
           : L.mouth === 'o' ? <ellipse cx="100" cy="128" rx="5" ry="6" fill={C.dark} />
           : L.mouth === 'wavy' ? <path d="M88 128 q6 -5 12 0 q6 5 12 0" fill="none" stroke={C.dark} strokeWidth="5" strokeLinecap="round" />
+          : L.mouth === 'mew' ? <path d="M93 127 q8 3 15 -2" fill="none" stroke={C.dark} strokeWidth="4.5" strokeLinecap="round" />
           : L.mouth === 'smirk' && <path d="M90 126 q12 9 24 -4" fill="none" stroke={C.dark} strokeWidth="5" strokeLinecap="round" />}
 
         {pose === 'sleeping' && <g className="zz" fill="#8B847A" fontFamily="Nunito, sans-serif" fontWeight="900">
           <text x="150" y="40" fontSize="26">z</text><text x="170" y="20" fontSize="17">z</text></g>}
+
+        {pose === 'mew' && <g>
+          <rect x="-2.8" y="0" width="5.6" height="24" rx="2.8" fill={C.stalkDeep} transform="translate(140 118) rotate(48)" />
+          <Sparkle x={136} y={132} s={7} />
+        </g>}
 
         {pose === 'think' && <g className="think-dots" fill="#CFC7BB"><circle cx="24" cy="44" r="4" /><circle cx="14" cy="28" r="6" /><circle cx="22" cy="8" r="8" /></g>}
 
