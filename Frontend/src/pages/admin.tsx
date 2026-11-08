@@ -127,6 +127,7 @@ export function AdminUsers() {
   const close = () => setManage(null)
   function openManage(id: number, e: MouseEvent<HTMLButtonElement>) {
     if (manage?.id === id) return close()
+    e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' })   // a narrow table scrolls sideways: measure after that
     const r = e.currentTarget.getBoundingClientRect(), up = r.top > 300
     setManage({ id, x: window.innerWidth - r.right, y: up ? window.innerHeight - r.top + 8 : r.bottom + 8, up })
   }
@@ -135,8 +136,10 @@ export function AdminUsers() {
     const off = (e: Event) => { if (!(e.target as Element).closest('.menu-pop, .manage-btn')) close() }
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
     document.addEventListener('pointerdown', off); document.addEventListener('keydown', esc)
-    window.addEventListener('scroll', close, true); window.addEventListener('resize', close)
+    // Armed a moment late: the click that opened the menu can itself scroll, and that must not close it.
+    const arm = setTimeout(() => { window.addEventListener('scroll', close, true); window.addEventListener('resize', close) }, 250)
     return () => {
+      clearTimeout(arm)
       document.removeEventListener('pointerdown', off); document.removeEventListener('keydown', esc)
       window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close)
     }
@@ -147,7 +150,8 @@ export function AdminUsers() {
 
   async function run(fn: () => Promise<unknown>, done: string, after?: () => void) {
     setBusy(true)
-    try { await fn(); toast(done); after?.(); await reload() } catch (e) { fail(e) } finally { setBusy(false) }
+    // Refresh first, so the list already shows the change when the message appears.
+    try { await fn(); await reload(); toast(done); after?.() } catch (e) { fail(e) } finally { setBusy(false) }
   }
   async function startEnrol(u: AUser) {
     setEnrol({ u, step: 0, hint: '', state: 'running', reason: '' })
@@ -176,7 +180,7 @@ export function AdminUsers() {
             return (
               <tr key={u.id}>
                 <td><div className="row" style={{ flexWrap: 'nowrap' }}><span className="avatar" style={{ background: COLOURS[u.id % COLOURS.length] }}>{name(u)[0]}</span><span><b>{name(u)}</b><br /><span className="small muted" style={{ textTransform: 'capitalize' }}>{u.role}</span></span></div></td>
-                <td>{isBanned(u) ? <Chip status="banned" label={u.banned_until ? `Timed out until ${untilLabel(u.banned_until)}` : 'Timed out'} /> : <Chip status="active" />}</td>
+                <td>{isBanned(u) ? <><Chip status="banned" label="Timed out" />{u.banned_until && <div className="small muted">until {untilLabel(u.banned_until)}</div>}</> : <Chip status="active" />}</td>
                 <td>{u.face_enrolled ? 'Yes' : <Button size="s" variant="secondary" onClick={() => startEnrol(u)}><ScanFace size={16} />Enrol</Button>}</td>
                 <td className="num">{u.waiting_parcels}</td>
                 <td className="num">{u.late_count}</td>

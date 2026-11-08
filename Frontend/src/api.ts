@@ -2,7 +2,7 @@
 // The only place that talks to the backend. Empty VITE_API_URL = same origin (the Vite dev proxy forwards /api).
 import { useEffect, useState } from 'react'
 
-export const API = import.meta.env.VITE_API_URL ?? ''
+export const API = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')   // a trailing slash would make `//api/...`
 const KEY = 'vault-token'
 
 export function getToken(): string | null {
