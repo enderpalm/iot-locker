@@ -3,7 +3,7 @@ import asyncio
 import logging
 
 from app import db, settings, sse
-from app.notify import channel, device_text, notify
+from app.notify import channel, device_card, notify
 
 _bridge_up: bool | None = None   # last heartbeat state, to post only on a change
 
@@ -39,7 +39,7 @@ async def check_bridge():
     up = await db.fetchval("SELECT online AND last_seen > now() - interval '30 seconds' "
                            "FROM device_status WHERE device = 'bridge'")
     if _bridge_up and up is False:
-        channel("alert", device_text("bridge", False))
+        channel("alert", device_card("bridge", False))
     _bridge_up = up
 
 

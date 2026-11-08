@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from app import bus, db, settings
 from app.auth import new_token
-from app.notify import alert_text, channel, device_text, freed_text, notify, stored_text
+from app.notify import alert_card, channel, device_card, freed_card, notify, stored_card
 
 log = logging.getLogger("bridge")
 
@@ -291,7 +291,7 @@ async def _stored(job: Job, grams: float):
                  "Open it with your face at the locker, or use this one-time link.",
                  f"{settings.FRONTEND_URL}/pickup/{raw}", job.order_id)
     await _order_event(job.order_id, "stored", o["user_id"], job.compartment, weight_g=round(grams))
-    channel("log", stored_text(job.order_id, job.compartment))
+    channel("log", stored_card(job.order_id, job.compartment))
     await _flow(job, "stored")
     await publish_waiting()
 
@@ -311,7 +311,7 @@ async def _collected(job: Job):
         else:
             await notify(o["user_id"], "collected", "Parcel collected", None, None, job.order_id)
         await _order_event(job.order_id, status, o["user_id"], job.compartment)
-        channel("log", freed_text(job.order_id, job.compartment, float(o["secs"] or 0), job.kind == "takeout"))
+        channel("log", freed_card(job.order_id, job.compartment, float(o["secs"] or 0), job.kind == "takeout"))
     await _flow(job, "collected")
     await publish_waiting()
 
@@ -321,7 +321,7 @@ async def on_status(topic, m):
     dev = topic.split("/")[1]   # node | gateway
     was = await db.fetchval("SELECT online FROM device_status WHERE device = $1", dev)
     if was and not m.get("online"):
-        channel("alert", device_text(dev, False))
+        channel("alert", device_card(dev, False))
     await db.execute("UPDATE device_status SET online = $2, last_seen = now(), detail = $3 WHERE device = $1",
                      dev, bool(m.get("online")), m)
     if dev == "gateway":
@@ -335,7 +335,7 @@ async def on_alert(topic, m):
     try:
         await db.execute("INSERT INTO alerts (type, door, detail) VALUES ($1, $2, $3)",
                          topic.split("/")[2], m.get("door"), m.get("detail"))
-        channel("alert", alert_text({**m, "type": topic.split("/")[2]}))
+        channel("alert", alert_card({**m, "type": topic.split("/")[2]}))
     except Exception:
         log.exception("bad alert %s", m)
 

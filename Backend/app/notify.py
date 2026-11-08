@@ -3,6 +3,7 @@ the row insert fires pg_notify, and the API's listener pushes it to the user's S
 import asyncio
 import json
 import logging
+from datetime import datetime, timezone
 
 import httpx
 
@@ -33,11 +34,21 @@ ALERTS = {"forced_door": "Door forced open", "door_left_open": "Door left open",
 DEVICES = {"node": "Sensor node", "gateway": "Gateway", "bridge": "Bridge"}
 
 
-# ---- channel messages: pure text (tested in tests/test_notify.py). IDs only, never names. ----
-def alert_text(m: dict) -> str:
-    door = f" at `{m['door']}`" if m.get("door") else ""
-    detail = f": {m['detail']}" if m.get("detail") else ""
-    return f"🚨 **{ALERTS.get(m.get('type'), m.get('type'))}**{door}{detail}"
+# ---- Discord cards (embeds): pure dicts, tested in tests/test_notify.py. IDs only, never names. ----
+RED, GREEN, BLUE, AMBER, BLURPLE = 0xE5484D, 0x30A46C, 0x3B82F6, 0xF5A524, 0x5865F2
+
+
+def _field(name: str, value) -> dict:
+    return {"name": name, "value": str(value), "inline": True}
+
+
+def alert_card(m: dict) -> dict:
+    card = {"title": f"🚨 {ALERTS.get(m.get('type'), m.get('type'))}", "color": RED}
+    if m.get("detail"):
+        card["description"] = str(m["detail"])
+    if m.get("door"):
+        card["fields"] = [_field("Door", f"`{m['door']}`")]
+    return card
 
 
 def duration(seconds: float) -> str:
@@ -45,25 +56,38 @@ def duration(seconds: float) -> str:
     return "under a minute" if m < 1 else f"{m} min" if m < 60 else         f"{m // 60} h {m % 60} min" if m < 24 * 60 else f"{m // 1440} d {m // 60 % 24} h"
 
 
-def stored_text(order_id: int, compartment: int) -> str:
-    return f"📥 Compartment {compartment} occupied: order #{order_id} delivered"
+def stored_card(order_id: int, compartment: int) -> dict:
+    return {"title": f"📥 Compartment {compartment} occupied", "description": "Parcel delivered", "color": BLUE,
+            "fields": [_field("Order", f"#{order_id}"), _field("Compartment", compartment)]}
 
 
-def freed_text(order_id: int, compartment: int, seconds: float, by_admin: bool) -> str:
-    how = "taken out by an admin" if by_admin else "picked up"
-    return f"📤 Compartment {compartment} freed: order #{order_id} {how} after {duration(seconds)}"
+def freed_card(order_id: int, compartment: int, seconds: float, by_admin: bool) -> dict:
+    return {"title": f"📤 Compartment {compartment} freed",
+            "description": "Taken out by an admin" if by_admin else "Picked up", "color": AMBER if by_admin else GREEN,
+            "fields": [_field("Order", f"#{order_id}"), _field("Compartment", compartment),
+                       _field("Time inside", duration(seconds))]}
 
 
-def device_text(dev: str, online: bool) -> str:
-    return f"{'🟢' if online else '🔴'} {DEVICES.get(dev, dev)} {'online' if online else 'offline'}"
+def device_card(dev: str, online: bool) -> dict:
+    return {"title": f"{'🟢' if online else '🔴'} {DEVICES.get(dev, dev)} {'online' if online else 'offline'}",
+            "color": GREEN if online else RED}
 
 
-def channel(kind: str, text: str):
+def dm_card(title: str, body: str | None, link: str | None) -> dict:
+    card = {"title": title[:256], "color": BLURPLE}
+    if link:
+        card["url"] = link
+    if desc := "\n\n".join(x for x in (body, link and f"[Open link]({link})") if x):
+        card["description"] = desc
+    return card
+
+
+def channel(kind: str, card: dict):
     """Post to the log or alert channel. Detached and best effort: Discord never blocks a door action.
     ponytail: no queue, a burst past Discord's rate limit loses messages after 3 tries."""
     cid = {"log": settings.DISCORD_LOG_CHANNEL_ID, "alert": settings.DISCORD_ALERT_CHANNEL_ID}[kind]
     if settings.DISCORD_BOT_TOKEN and cid:
-        t = asyncio.create_task(_post(cid, text))
+        t = asyncio.create_task(_post(cid, card))
         _tasks.add(t)
         t.add_done_callback(_tasks.discard)
 
@@ -75,20 +99,26 @@ async def send_test() -> dict[str, str]:
         if not (settings.DISCORD_BOT_TOKEN and cid):
             out[kind] = "not_configured"
             continue
-        err = await _post(cid, f"✅ Test from the locker admin page: the {kind} channel works.")
+        err = await _post(cid, {"title": "✅ Test card", "color": GREEN,
+                                "description": f"Sent from the locker admin page: the {kind} channel works."})
         out[kind] = "sent" if err is None else f"failed: {err}"
     return out
 
 
-async def _post(channel_id: str, text: str) -> str | None:
-    """Returns None when sent, else the last error."""
+def _message(card: dict) -> dict:
+    """Discord shows the timestamp in each reader's own time zone."""
+    stamp = datetime.now(timezone.utc).isoformat()
+    return {"embeds": [{**card, "timestamp": stamp}], "allowed_mentions": {"parse": []}}
+
+
+async def _post(channel_id: str, card: dict) -> str | None:
+    """Returns None when sent, else the last error. Needs the bot's Embed Links permission in the channel."""
     err = "rate limited"
     headers = {"Authorization": f"Bot {settings.DISCORD_BOT_TOKEN}"}
     for attempt in range(3):
         try:
             async with httpx.AsyncClient(base_url="https://discord.com/api", headers=headers, timeout=10) as h:
-                r = await h.post(f"/channels/{channel_id}/messages", json={"content": text[:2000],
-                                                                       "allowed_mentions": {"parse": []}})
+                r = await h.post(f"/channels/{channel_id}/messages", json=_message(card))
             if r.status_code == 429:
                 await asyncio.sleep(float(r.json().get("retry_after", 2)))
                 continue
@@ -105,14 +135,14 @@ async def _post(channel_id: str, text: str) -> str | None:
 
 async def _discord_dm(notification_id, discord_id, title, body, link):
     # A Discord failure never blocks a door action: this runs detached, 3 tries, result recorded on the row.
-    text = "\n".join(x for x in (f"**{title}**", body, link) if x)
+    msg = _message(dm_card(title, body, link))
     headers = {"Authorization": f"Bot {settings.DISCORD_BOT_TOKEN}"}
     err = None
     for attempt in range(3):
         try:
             async with httpx.AsyncClient(base_url="https://discord.com/api", headers=headers, timeout=10) as h:
                 ch = (await h.post("/users/@me/channels", json={"recipient_id": discord_id})).raise_for_status()
-                (await h.post(f"/channels/{ch.json()['id']}/messages", json={"content": text})).raise_for_status()
+                (await h.post(f"/channels/{ch.json()['id']}/messages", json=msg)).raise_for_status()
             await db.execute("UPDATE notifications SET discord_sent_at = now(), discord_error = NULL WHERE id = $1",
                              notification_id)
             return
