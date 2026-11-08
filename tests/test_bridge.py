@@ -1,0 +1,34 @@
+from app.bridge import pick_compartment, settled_weight
+
+
+def tel(w1=0.0, w2=0.0, closed=True):
+    return {"weight_g": {"1": w1, "2": w2},
+            "doors": {d: closed for d in ("c1_out", "c1_in", "c2_out", "c2_in")}}
+
+
+FREE = {1: {"state": "free", "empty_weight_g": 0.0}, 2: {"state": "free", "empty_weight_g": 0.0}}
+
+
+def test_pick_first_free():
+    assert pick_compartment(FREE, tel()) == 1
+
+
+def test_pick_skips_busy_heavy_and_open():
+    busy = {1: {"state": "stored", "empty_weight_g": 0.0}, 2: FREE[2]}
+    assert pick_compartment(busy, tel()) == 2
+    assert pick_compartment(FREE, tel(w1=500)) == 2          # leftover parcel in 1
+    assert pick_compartment(FREE, tel(closed=False)) is None  # doors open
+    assert pick_compartment(FREE, None) is None              # no telemetry yet = fail-secure
+
+
+def test_full():
+    full = {1: {"state": "stored", "empty_weight_g": 0}, 2: {"state": "fault", "empty_weight_g": 0}}
+    assert pick_compartment(full, tel()) is None
+
+
+def test_settled_needs_full_window_and_low_spread():
+    stable = [(t / 2, 850 + (t % 2)) for t in range(6)]   # 0..2.5 s, spread 1 g
+    assert 849 < settled_weight(stable, now=2.5) < 852
+    assert settled_weight(stable[:3], now=1.0) is None     # only 1 s of data
+    noisy = [(0, 800), (1, 850), (2, 900), (2.5, 850)]
+    assert settled_weight(noisy, now=2.5) is None
