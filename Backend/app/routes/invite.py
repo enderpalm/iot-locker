@@ -1,5 +1,3 @@
-from typing import Literal
-
 import asyncpg
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
@@ -16,7 +14,7 @@ VALID = "used_at IS NULL AND revoked_at IS NULL AND expires_at > now()"
 class AcceptIn(BaseModel):
     first_name: Name
     last_name: Name
-    consent: Literal[True]
+    consent: bool = False   # face-recognition consent; required only when photos are sent
     photos: list[Photo] = Field(default_factory=list, max_length=5)  # empty = "I'll do this later"
 
 
@@ -31,7 +29,9 @@ async def check(token: str, request: Request):
 async def accept(token: str, body: AcceptIn, request: Request, who=Depends(pending_signup)):
     rate_limit(f"invite:{client_ip(request)}", 5, 60)
     if body.photos and len(body.photos) < 3:
-        raise ApiError(422, "invalid", "Send 3 to 5 photos, or none to enrol later at the front desk.")
+        raise ApiError(422, "invalid", "Send 3 to 5 photos, or none to enrol later.")
+    if body.photos and not body.consent:
+        raise ApiError(422, "consent_required", "Please agree to face recognition before sending photos.")
     async with db.pool.acquire() as c, c.transaction():
         inv = await c.fetchrow(f"SELECT id, created_by FROM invites WHERE token_hash = $1 AND {VALID} FOR UPDATE",
                                hash_token(token))
@@ -40,8 +40,8 @@ async def accept(token: str, body: AcceptIn, request: Request, who=Depends(pendi
         try:
             u = await c.fetchrow(
                 "INSERT INTO users (discord_id, display_name, avatar_url, first_name, last_name, consent_at) "
-                "VALUES ($1, $2, $3, $4, $5, now()) RETURNING *",
-                who["discord_id"], who["display_name"], who["avatar_url"], body.first_name, body.last_name)
+                "VALUES ($1, $2, $3, $4, $5, CASE WHEN $6 THEN now() END) RETURNING *",
+                who["discord_id"], who["display_name"], who["avatar_url"], body.first_name, body.last_name, body.consent)
         except asyncpg.UniqueViolationError:
             raise ApiError(409, "already_registered", "This Discord account already has an account. Just sign in.")
         u = dict(u)

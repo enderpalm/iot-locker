@@ -86,6 +86,8 @@ c.post("/mock/scenario", json={"name": "drop_ok"}).raise_for_status()
 pending = login("pending")
 assert c.get("/invite/mock-invite-token").json()["valid"] is True
 body = {"first_name": " Dee ", "last_name": "New", "consent": True, "photos": ["aGk="] * 3}
+r = c.post("/invite/mock-invite-token/accept", json=body | {"consent": False}, headers=pending)
+assert r.status_code == 422 and r.json()["error"]["code"] == "consent_required", r.text   # photos need consent
 r = c.post("/invite/mock-invite-token/accept", json=body, headers=pending)
 assert r.status_code == 201 and r.json()["user"]["face_enrolled"] and r.json()["user"]["first_name"] == "Dee", r.text
 assert c.post("/invite/mock-invite-token/accept", json=body, headers=login("pending")).status_code == 410
