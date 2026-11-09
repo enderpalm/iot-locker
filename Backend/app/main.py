@@ -27,16 +27,16 @@ async def relay(topic: str, m: dict):
     elif kind == "order" and m.get("user_id"):
         sse.push(f"user:{m['user_id']}", "order_status", m)
         sse.push("admin", "order", m)
-    elif kind == "enrol":
+    elif kind == "enroll":
         admin.capture_progress(m)
         if m.get("state") == "done" and m.get("stored") and m.get("user_id"):
             # Phone: sending photos is the consent step. Pi camera: the admin confirms consent at the desk.
             await db.execute("UPDATE users SET face_enrolled = true, consent_at = coalesce(consent_at, now()) "
                              "WHERE id = $1", m["user_id"])
-        me.enrol_result(m)
-        sse.push(f"enrol:{m.get('request_id')}", m.get("state") or "capturing", m)
+        me.enroll_result(m)
+        sse.push(f"enroll:{m.get('request_id')}", m.get("state") or "capturing", m)
         if m.get("user_id"):
-            sse.push(f"user:{m['user_id']}", "enrol_progress", m)
+            sse.push(f"user:{m['user_id']}", "enroll_progress", m)
     elif kind == "compartment":
         sse.push("admin", "compartment", m)
     elif topic.startswith("locker/alert/"):

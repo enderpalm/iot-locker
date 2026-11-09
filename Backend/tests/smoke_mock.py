@@ -93,14 +93,14 @@ r = c.post("/invite/mock-invite-token/accept", json=body, headers=pending)
 assert r.status_code == 201 and r.json()["user"]["face_enrolled"] and r.json()["user"]["first_name"] == "Dee", r.text
 assert c.post("/invite/mock-invite-token/accept", json=body, headers=login("pending")).status_code == 410
 
-# phone face enrolment: the gateway pulls the photos; a face-less set is refused; fetch links are one-time
+# phone face enrollment: the gateway pulls the photos; a face-less set is refused; fetch links are one-time
 photos = {"photos": ["aGk="] * 3}
-c.post("/mock/scenario", json={"name": "enrol_phone_failed"}).raise_for_status()
+c.post("/mock/scenario", json={"name": "enroll_phone_failed"}).raise_for_status()
 r = c.post("/me/face", json=photos, headers=alice)
 assert r.status_code == 422 and r.json()["error"]["code"] == "no_face_found", r.text
 c.post("/mock/scenario", json={"name": "drop_ok"}).raise_for_status()
 assert c.post("/me/face", json=photos, headers=alice).json()["stored"] == 3
-assert c.get("/gateway/enrol/not-a-token").status_code == 410
+assert c.get("/gateway/enroll/not-a-token").status_code == 410
 
 # ---- admin ----
 admin, sup = login("admin"), login("superadmin")   # dana (2), sam (1)
@@ -147,7 +147,7 @@ assert c.delete(f"/admin/invites/{inv['id']}", headers=admin).status_code == 404
 h = {i["name"]: i["status"] for i in c.get("/admin/health", headers=admin).json()["items"]}
 assert h["Bridge"] == h["Sensor node"] == h["Gateway"] == h["Camera"] == h["Database"] == "ok", h
 
-# Pi-camera enrolment for bob (not enrolled yet): progress, then done
+# Pi-camera enrollment for bob (not enrolled yet): progress, then done
 rid = c.post("/admin/users/5/face/capture", headers=admin).json()["request_id"]
 seen = events(f"/admin/users/5/face/capture/{rid}/events?access_token={admin['Authorization'][7:]}",
               {"done", "failed"})

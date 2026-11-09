@@ -12,17 +12,17 @@ topic write locker/gateway/status
 topic write locker/gateway/presence
 topic write locker/gateway/light
 topic write locker/gateway/face
-topic write locker/gateway/enrol/progress
+topic write locker/gateway/enroll/progress
 topic write locker/alert/#
 topic read locker/gateway/waiting
 topic read locker/gateway/feedback
-topic read locker/gateway/enrol/cmd
+topic read locker/gateway/enroll/cmd
 
 user bridge
 topic write locker/node/cmd
 topic write locker/gateway/waiting
 topic write locker/gateway/feedback
-topic write locker/gateway/enrol/cmd
+topic write locker/gateway/enroll/cmd
 topic write locker/event/#
 topic write locker/alert/#
 topic read locker/#

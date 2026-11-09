@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from app import db
 from app.auth import ApiError, client_ip, hash_token, pending_signup, rate_limit, user_jwt
 from app.notify import notify
-from app.routes.me import Name, Photo, enrol_photos, profile
+from app.routes.me import Name, Photo, enroll_photos, profile
 
 router = APIRouter(prefix="/api/invite")
 VALID = "used_at IS NULL AND revoked_at IS NULL AND expires_at > now()"
@@ -29,7 +29,7 @@ async def check(token: str, request: Request):
 async def accept(token: str, body: AcceptIn, request: Request, who=Depends(pending_signup)):
     rate_limit(f"invite:{client_ip(request)}", 5, 60)
     if body.photos and len(body.photos) < 3:
-        raise ApiError(422, "invalid", "Send 3 to 5 photos, or none to enrol later.")
+        raise ApiError(422, "invalid", "Send 3 to 5 photos, or none to enroll later.")
     if body.photos and not body.consent:
         raise ApiError(422, "consent_required", "Please agree to face recognition before sending photos.")
     async with db.pool.acquire() as c, c.transaction():
@@ -52,7 +52,7 @@ async def accept(token: str, body: AcceptIn, request: Request, who=Depends(pendi
     face_error = None
     if body.photos:
         try:
-            await enrol_photos(u["id"], body.photos)
+            await enroll_photos(u["id"], body.photos)
             u["face_enrolled"] = True
         except ApiError as e:   # the account exists either way; face can be redone in Settings
             face_error = {"code": e.code, "message": e.message}

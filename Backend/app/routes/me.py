@@ -36,15 +36,15 @@ def profile(u: dict) -> dict:
     return {k: u[k] for k in keys} | {"banned": is_banned(u)}
 
 
-ENROL_WAIT_S = 30    # how long the API waits for the gateway's answer
+ENROLL_WAIT_S = 30    # how long the API waits for the gateway's answer
 FETCH_TTL_S = 120    # how long the gateway has to download the photos
 _photos: dict[str, tuple[int, list[str], float]] = {}   # fetch token -> (user_id, photos, expires)
 _waiting: dict[str, asyncio.Future] = {}                 # request_id -> gateway result
 
 
-async def enrol_photos(user_id: int, photos: list[str]) -> int:
+async def enroll_photos(user_id: int, photos: list[str]) -> int:
     """The Pi can't be reached from the cloud, so it pulls: hold the photos in memory, send the gateway a
-    one-time URL through the bridge, and wait for its enrol/progress answer. Photos never touch disk or MQTT.
+    one-time URL through the bridge, and wait for its enroll/progress answer. Photos never touch disk or MQTT.
     ponytail: in-memory, one API process (same ceiling as rate_limit). Use a shared store if the API scales out."""
     now = time.monotonic()
     for k in [k for k, v in _photos.items() if v[2] < now]:
@@ -54,9 +54,9 @@ async def enrol_photos(user_id: int, photos: list[str]) -> int:
     fut = _waiting[rid] = asyncio.get_running_loop().create_future()
     try:
         await bus.publish("locker/web/request", {
-            "request_id": rid, "type": "enrol.start", "user_id": user_id, "source": "phone",
-            "url": f"{settings.API_URL}/api/gateway/enrol/{token}"})
-        m = await asyncio.wait_for(fut, ENROL_WAIT_S)
+            "request_id": rid, "type": "enroll.start", "user_id": user_id, "source": "phone",
+            "url": f"{settings.API_URL}/api/gateway/enroll/{token}"})
+        m = await asyncio.wait_for(fut, ENROLL_WAIT_S)
     except (bus.BrokerDown, TimeoutError):
         raise ApiError(502, "gateway_unavailable", "Face setup is not reachable right now. Try again later.")
     finally:
@@ -70,19 +70,19 @@ async def enrol_photos(user_id: int, photos: list[str]) -> int:
     return stored   # main.relay already set face_enrolled
 
 
-def enrol_result(m: dict):
-    """Called by main.relay for locker/event/enrol."""
+def enroll_result(m: dict):
+    """Called by main.relay for locker/event/enroll."""
     f = _waiting.get(m.get("request_id"))
     if f and not f.done() and m.get("state") in ("done", "failed"):
         f.set_result(m)
 
 
-@router.get("/gateway/enrol/{token}")
+@router.get("/gateway/enroll/{token}")
 async def gateway_fetch(token: str):
     """The gateway downloads the photos once. The random, short-lived, one-time token is the credential."""
     v = _photos.pop(token, None)
     if not v or v[2] < time.monotonic():
-        raise ApiError(410, "link_used", "This enrolment link is used or expired.")
+        raise ApiError(410, "link_used", "This enrollment link is used or expired.")
     return {"user_id": v[0], "photos": v[1]}
 
 
@@ -139,7 +139,7 @@ async def get_face(u=Depends(current_user)):
 
 @router.post("/me/face")
 async def post_face(body: PhotosIn, u=Depends(current_user)):
-    return {"enrolled": True, "stored": await enrol_photos(u["id"], body.photos)}
+    return {"enrolled": True, "stored": await enroll_photos(u["id"], body.photos)}
 
 
 @router.delete("/me/face", status_code=204)

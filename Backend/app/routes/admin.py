@@ -43,11 +43,11 @@ def health_status(online: bool, last_seen: datetime | None, now: datetime, stale
     return "ok"
 
 
-_captures: dict[str, dict] = {}   # request_id -> latest enrol progress, for a browser that connects late
+_captures: dict[str, dict] = {}   # request_id -> latest enroll progress, for a browser that connects late
 
 
 def capture_progress(m: dict):
-    """Called by main.relay for locker/event/enrol."""
+    """Called by main.relay for locker/event/enroll."""
     _captures[m.get("request_id")] = m
     while len(_captures) > 50:
         _captures.pop(next(iter(_captures)))
@@ -217,7 +217,7 @@ async def lift_timeout(user_id: int, a: Admin):
 async def face_capture(user_id: int, a: Admin):
     if not await db.fetchval("SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NULL", user_id):
         raise ApiError(404, "not_found", "No such user.")
-    rid = await _request("enrol.start", user_id=user_id, source="camera")
+    rid = await _request("enroll.start", user_id=user_id, source="camera")
     await _audit("admin.face_capture", a, user_id=user_id)
     return {"request_id": rid}
 
@@ -229,7 +229,7 @@ async def face_capture_events(user_id: int, request_id: str, _a: Admin):
     first = (last.get("state") or "capturing", last) if last else None
     try:
         async with asyncio.timeout(CAPTURE_WAIT_S):
-            async for ev in sse.stream(f"enrol:{request_id}", until=lambda e, _d: e in ("done", "failed"),
+            async for ev in sse.stream(f"enroll:{request_id}", until=lambda e, _d: e in ("done", "failed"),
                                        first=first):
                 yield ev
     except TimeoutError:

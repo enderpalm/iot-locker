@@ -70,7 +70,7 @@ async def on_cmd(_topic, m):
         await _ack(m["door"], "locked", m["request_id"])
 
 
-async def _enrol_fetch(m):
+async def _enroll_fetch(m):
     """Fake gateway: pull the photos from the API like the real one, pretend each one embeds."""
     await asyncio.sleep(delay())
     try:
@@ -78,31 +78,31 @@ async def _enrol_fetch(m):
             photos = (await h.get(m["url"])).raise_for_status().json()["photos"]
     except httpx.HTTPError:
         return await _progress(m, "failed", reason="fetch_failed")
-    if SCENARIO == "enrol_phone_failed":
+    if SCENARIO == "enroll_phone_failed":
         return await _progress(m, "failed", stored=0, reason="no_face_found")
     await _progress(m, "done", stored=len(photos))
 
 
 async def _progress(m, state, stored=None, reason=None):
-    await bus.publish("locker/gateway/enrol/progress", {"request_id": m["request_id"], "user_id": m["user_id"],
+    await bus.publish("locker/gateway/enroll/progress", {"request_id": m["request_id"], "user_id": m["user_id"],
                                                         "state": state, "stored": stored, "reason": reason})
 
 
-async def on_enrol_cmd(_topic, m):
+async def on_enroll_cmd(_topic, m):
     if m.get("cmd") == "fetch":
-        asyncio.create_task(_enrol_fetch(m))   # don't block the bus while the HTTP call runs
+        asyncio.create_task(_enroll_fetch(m))   # don't block the bus while the HTTP call runs
     elif m.get("cmd") == "capture":
-        asyncio.create_task(_enrol_capture(m))
+        asyncio.create_task(_enroll_capture(m))
 
 
-async def _enrol_capture(m):
-    """Fake Pi camera: 5 shots with hints, then done (or failed under enrol_pi_failed)."""
+async def _enroll_capture(m):
+    """Fake Pi camera: 5 shots with hints, then done (or failed under enroll_pi_failed)."""
     for step, hint in enumerate(("Look straight", "Turn left a little", "Turn right a little", "Chin up",
                                  "Chin down"), 1):
         await asyncio.sleep(delay() / 5)
-        await bus.publish("locker/gateway/enrol/progress", {"request_id": m["request_id"], "user_id": m["user_id"],
+        await bus.publish("locker/gateway/enroll/progress", {"request_id": m["request_id"], "user_id": m["user_id"],
                                                             "state": "capturing", "step": step, "of": 5, "hint": hint})
-    if SCENARIO == "enrol_pi_failed":
+    if SCENARIO == "enroll_pi_failed":
         return await _progress(m, "failed", stored=0, reason="no_face_found")
     await _progress(m, "done", stored=5)
 
@@ -121,8 +121,8 @@ async def telemetry():
 
 
 def scenario_names() -> list[str]:
-    return sorted((FLOWS | set(ALERTS) | {"pickup_face_fail_x3", "enrol_phone_failed", "enrol_pi_failed",
-                                          "enrol_pi_ok", "devices_up"} | {f"device_down:{d}" for d in DEVICES}))
+    return sorted((FLOWS | set(ALERTS) | {"pickup_face_fail_x3", "enroll_phone_failed", "enroll_pi_failed",
+                                          "enroll_pi_ok", "devices_up"} | {f"device_down:{d}" for d in DEVICES}))
 
 
 async def on_compartment(_topic, m):
@@ -133,7 +133,7 @@ async def on_compartment(_topic, m):
 async def set_scenario(name: str):
     global SCENARIO, tilt
     if name in NOT_BUILT:
-        raise ApiError(501, "not_built", f"'{name}' needs the face pickup/enrol path in the bridge, not built yet.")
+        raise ApiError(501, "not_built", f"'{name}' needs the face pickup/enroll path in the bridge, not built yet.")
     if name in FLOWS:
         SCENARIO = name
         if name == "locker_full":
@@ -156,7 +156,7 @@ async def set_scenario(name: str):
         await bus.publish("locker/alert/face_failures", {"type": "face_failures", "door": None,
                                                          "detail": "3 failed attempts, use the link"})
         return {"face_attempts": 3}
-    if name in ("enrol_phone_failed", "enrol_pi_failed", "enrol_pi_ok"):
+    if name in ("enroll_phone_failed", "enroll_pi_failed", "enroll_pi_ok"):
         SCENARIO = name
         return {"scenario": name}
     if name.startswith("device_down:") and name.split(":")[1] in DEVICES:
@@ -188,7 +188,7 @@ async def _status():
 
 async def start() -> list[asyncio.Task]:
     await bus.subscribe("locker/node/cmd", on_cmd)
-    await bus.subscribe("locker/gateway/enrol/cmd", on_enrol_cmd)
+    await bus.subscribe("locker/gateway/enroll/cmd", on_enroll_cmd)
     await bus.subscribe("locker/event/compartment", on_compartment)
     await _restore_weights()
     await _status()

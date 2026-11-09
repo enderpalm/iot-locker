@@ -19,7 +19,7 @@ You don't need any hardware to work on it. **Mock mode** fakes the locker so the
 
 - The API never talks to the hardware directly. It asks the bridge, and the bridge is the only thing allowed to send hardware commands.
 - When something happens, like a parcel being stored, the bridge publishes an event. The API passes it to the website as a live update (Server-Sent Events).
-- The Pi gateway does the face recognition. For phone enrolment the API can't reach the Pi, so the Pi pulls the photos: the API holds them in memory behind a one-time 2-minute link, the bridge sends that link to the gateway over MQTT, and the gateway downloads them, keeps only face embeddings, and reports back. Photos never go over MQTT or touch disk.
+- The Pi gateway does the face recognition. For phone enrollment the API can't reach the Pi, so the Pi pulls the photos: the API holds them in memory behind a one-time 2-minute link, the bridge sends that link to the gateway over MQTT, and the gateway downloads them, keeps only face embeddings, and reports back. Photos never go over MQTT or touch disk.
 - In mock mode the MQTT broker is replaced by an in-memory queue. The real bridge runs inside the API process, talking to a fake locker.
 
 The specs it was built from (the MQTT topics, requirements and schema) live in the project's `docs/` folder, which is outside this repo. `schema.sql` here is a copy of `docs/schema.sql`, so if you change one, change the other.
@@ -56,7 +56,7 @@ Scenarios:
 - **Pickup:** `pickup_ok`, `pickup_parcel_left`, `pickup_face_fail_x3`
 - **Alerts:** `forced_door`, `door_left_open`, `tilt`
 - **Devices:** `device_down:node` (also `gateway`, `camera`, `liveness_service`, `bridge`), `devices_up`
-- **Face enrolment:** `enrol_phone_failed`, `enrol_pi_failed` (Pi camera, from the admin page), `enrol_pi_ok` to reset
+- **Face enrollment:** `enroll_phone_failed`, `enroll_pi_failed` (Pi camera, from the admin page), `enroll_pi_ok` to reset
 
 A typical drop-off test:
 1. Log in as alice and `POST /api/orders` with `{"delivery_app": "Grab"}`. You get a 3-digit code.
@@ -151,7 +151,7 @@ To update: `git pull && docker compose --profile cloud up -d --build`. To reset 
 
 **Step-by-step guide for the broker, the Pi gateway and a test for every MQTT topic: [mqtt.md](mqtt.md).** In short:
 
-1. Do the mock-mode steps above. `API_URL` must be the public HTTPS address, because the gateway downloads enrolment photos from it.
+1. Do the mock-mode steps above. `API_URL` must be the public HTTPS address, because the gateway downloads enrollment photos from it.
 2. Give each broker user (`api`, `bridge`, `node`, `gateway`) its own random password. The `api` and `bridge` passwords go in `.env` (`MQTT_PASSWORD`, `MQTT_BRIDGE_PASSWORD`), the other two on the devices (mqtt.md, step 2.2).
 3. Broker certificate: `sudo sh mosquitto/sync-cert.sh` copies Caddy's certificate for `DOMAIN` into `mosquitto/certs/` (gitignored). Run it daily from cron so the broker follows Caddy's renewals (mqtt.md, step 2.3).
 4. Open port 8883 (MQTT over TLS). Port 1883 stays inside Docker.
@@ -168,11 +168,11 @@ To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` bl
 **Missing features**
 - [x] Admin endpoints (`app/routes/admin.py`): overview, orders and overdue, takeout, users (role, warning, timeout, delete), Pi-camera face capture, alerts, invites, health, and `/api/events/admin`.
 - [ ] Face pickup in the bridge. It currently logs gateway face results but never unlocks on a match. The mock scenarios `pickup_face_ok` and `pickup_liveness_fail` return 501 until this is built.
-- [ ] Pi-camera enrolment: the API, bridge and mock are done (`gateway/enrol/cmd capture`). The real gateway doesn't handle `capture` yet, and the bridge doesn't refuse while the camera is busy with a pickup.
+- [ ] Pi-camera enrollment: the API, bridge and mock are done (`gateway/enroll/cmd capture`). The real gateway doesn't handle `capture` yet, and the bridge doesn't refuse while the camera is busy with a pickup.
 - [ ] Health: Device status changes aren't pushed on `/api/events/admin` yet, so the health page has to re-fetch.
 - [ ] Discord channel posts have no queue: a burst past Discord's rate limit loses messages after 3 tries. A stopped bridge is noticed by the API's minute job, so the alert can take up to 90 s.
 - [ ] Grafana dashboards for the sensor history.
-- [ ] The face model and camera on the Pi (see the `Gateway` branch). The gateway's MQTT and enrolment plumbing works, but `embed()` is a stub.
+- [ ] The face model and camera on the Pi (see the `Gateway` branch). The gateway's MQTT and enrollment plumbing works, but `embed()` is a stub.
 
 **Deployment**
 - [x] Cloud VM: AWS Lightsail, running mock mode with real Discord sign-in behind Caddy's HTTPS ([setup.md](setup.md)).
@@ -183,7 +183,7 @@ To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` bl
 Tip: some Windows machines reserve ports 8000 and 8883, so run the API on 9000 locally. A Linux host doesn't have this problem.
 
 **Known limits** (fine for one locker, revisit if it grows)
-- [ ] Enrolment photos waiting for the gateway are held in API memory, so this only works with one API process.
+- [ ] Enrollment photos waiting for the gateway are held in API memory, so this only works with one API process.
 - [ ] The rate limiter lives in memory, so it resets on restart and isn't shared between API copies.
 - [ ] Live updates don't resend missed events after a reconnect (`Last-Event-ID`). The drop page gets one catch-up event when it connects; other pages should re-fetch on reconnect.
 - [ ] The SSE login token is passed as `?access_token=` because browsers can't add headers to `EventSource`. It can end up in access logs.

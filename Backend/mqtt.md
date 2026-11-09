@@ -80,62 +80,9 @@ The log should end with `Opening ipv4 listen socket on port 8883` and `mosquitto
 
 ## 3. The Pi gateway
 
-Raspberry Pi OS (64-bit, Bookworm or newer), connected to the internet.
+The Pi's whole setup (install, `.env`, run on boot, sensor pins, and the Pi side of every topic test) lives in the `Gateway` branch: **`SETUP.md`**, and one script, `bash setup.sh`. The Pi person needs two things from whoever runs the VM: the `DOMAIN` (for `MQTT_HOST`; use the name, not the IP, because the certificate is for the name) and the gateway password from 2.2.
 
-### 3.1 Install
-```sh
-sudo apt update && sudo apt install -y git gh mosquitto-clients
-curl -LsSf https://astral.sh/uv/install.sh | sh     # then close and reopen the terminal
-gh auth login                                       # GitHub.com → HTTPS → Login with a web browser (enter the code on your laptop)
-gh repo clone enderpalm/iot-locker -- -b Gateway --single-branch
-cd ~/iot-locker/Gateway
-cp .env.example .env
-nano .env
-```
-
-Set these in `.env`:
-
-| Setting | Value |
-|---|---|
-| `MQTT_HOST` | The VM's `DOMAIN`, for example `203-0-113-7.sslip.io`. Use the name, not the IP: the certificate is for the name. |
-| `MQTT_PORT` | `8883` |
-| `MQTT_USER` | `gateway` |
-| `MQTT_PASSWORD` | The gateway password from 2.2 |
-| `MQTT_CAFILE` | Leave it commented out. The Pi already trusts Caddy's certificate. |
-| `FAKE_EMBED` | `1` until the face model is in, so the enrolment plumbing can be tested |
-
-### 3.2 First connection
-```sh
-uv run --env-file .env python gateway.py
-```
-You should see `connected to <DOMAIN>:8883`, then `waiting owners: [...]` once the bridge runs. On the VM, `docker compose logs --tail 5 mosquitto` shows `New client connected ... as gateway (... u'gateway')`.
-
-Stop it with Ctrl+C. The broker then publishes the gateway's last will, `locker/gateway/status {"online": false}`, and the admin Health page shows the gateway as down (once the bridge runs).
-
-### 3.3 Run on boot
-```sh
-sudo tee /etc/systemd/system/vault-gateway.service >/dev/null <<EOF
-[Unit]
-Description=Anti-Fanum Tax Vault Pi gateway
-After=network-online.target time-sync.target
-Wants=network-online.target
-
-[Service]
-User=$USER
-WorkingDirectory=$HOME/iot-locker/Gateway
-ExecStart=$HOME/.local/bin/uv run --env-file .env python gateway.py
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF
-sudo systemctl daemon-reload && sudo systemctl enable --now vault-gateway
-journalctl -u vault-gateway -f        # follow its log, Ctrl+C to leave
-```
-After `git pull` on the Pi, run `sudo systemctl restart vault-gateway`.
-
-Run only one copy. The gateway always connects with the client ID `gateway`, so a second copy (for example one in a terminal while the service runs) kicks the first off, and they keep replacing each other.
+Once it runs, check on the VM: `docker compose logs --tail 5 mosquitto` shows `New client connected ... as gateway (... u'gateway')`.
 
 ## 4. Switching the backend to the real locker
 
@@ -177,14 +124,7 @@ auto_ack()  { docker compose exec -T mosquitto mosquitto_sub -h localhost -u nod
 ```
 Run `watch_all` in a second SSH window and leave it open: every message on the broker scrolls past with its topic.
 
-**[Pi]** watch and send as the gateway, over the internet, the same way `gateway.py` does:
-```sh
-cd ~/iot-locker/Gateway
-H=$(sed -n 's/^MQTT_HOST=//p' .env); GP=$(sed -n 's/^MQTT_PASSWORD=//p' .env)
-gw_watch() { mosquitto_sub -h "$H" -p 8883 --capath /etc/ssl/certs -u gateway -P "$GP" -v -t 'locker/gateway/#'; }
-as_gateway() { mosquitto_pub -h "$H" -p 8883 --capath /etc/ssl/certs -u gateway -P "$GP" -q 1 "$@"; }
-```
-`gw_watch` only shows the three topics the gateway may read, which also proves the access rules work.
+**[Pi]** the gateway's helpers (`gw_watch`, `as_gateway`) come with the Gateway branch: `source tools.sh` there (see its `SETUP.md`). `gw_watch` only shows the three topics the gateway may read, which also proves the access rules work.
 
 **Quick connection test** (works before the bridge runs): run `watch_all` on the VM, then on the Pi:
 ```sh
@@ -202,12 +142,12 @@ For each topic: who sends it, who receives it, QoS and retain, what happens, and
 |---|---|---|---|
 | `locker/gateway/status` | Pi → bridge | 1 / yes, and the last will | works |
 | `locker/gateway/waiting` | bridge → Pi | 1 / yes | works |
-| `locker/gateway/enrol/cmd` | bridge → Pi | 1 / no | `fetch` and `delete` work; `capture` answers `not_built` |
-| `locker/gateway/enrol/progress` | Pi → bridge | 1 / no | works |
+| `locker/gateway/enroll/cmd` | bridge → Pi | 1 / no | `fetch` and `delete` work; `capture` answers `not_built` |
+| `locker/gateway/enroll/progress` | Pi → bridge | 1 / no | works |
 | `locker/gateway/face` | Pi → bridge | 1 / no | sent by `attempt()`; needs the camera loop, and the bridge only logs it so far |
 | `locker/gateway/feedback` | bridge → Pi | 1 / no | the Pi only logs it (no LED yet) |
-| `locker/gateway/presence` | Pi → bridge | 0 / no | the bridge stores it; the Pi doesn't send it yet (no PIR loop) |
-| `locker/gateway/light` | Pi → bridge | 0 / no | the bridge stores it; the Pi doesn't send it yet |
+| `locker/gateway/presence` | Pi → bridge | 0 / no | the bridge stores it; the Pi sends it once `PIR_PIN` is set |
+| `locker/gateway/light` | Pi → bridge | 0 / no | the bridge stores it; the Pi sends it once `LIGHT_I2C_ADDR` is set |
 | `locker/alert/face_failures`, `liveness_unavailable` | Pi → bridge | 1 / no | works |
 
 **`locker/gateway/status`.** The Pi sends `{"online": true, "fw", "camera", "liveness_service"}` (retained) when it connects. If the connection drops, the broker sends the last will `{"online": false}` for it. The bridge updates `device_status` (admin Health page) and posts an "online"/"offline" card in the Discord alert channel when the state changes.
@@ -216,9 +156,9 @@ Test: restart the gateway (`sudo systemctl restart vault-gateway`). `watch_all` 
 **`locker/gateway/waiting`.** The list of parcels waiting for pickup, as `{"waiting": [{"order_id", "user_id", "compartment"}]}`. The bridge replaces it whole every time a parcel is stored or collected. Because it's retained, the Pi gets the current list the moment it connects. The Pi only compares faces against these users, and an empty list lets the camera sleep.
 Test (by hand): `as_bridge -r -t locker/gateway/waiting -m '{"waiting": [{"order_id": 1, "user_id": 7, "compartment": 1}]}'`. The Pi log shows `waiting owners: [7]`. With the bridge on, the bridge's own list replaces yours at the next change. To see the real one, store a parcel through the website.
 
-**`locker/gateway/enrol/cmd` and `enrol/progress`.** Face enrolment. When someone signs up with a phone, the API keeps their photos in memory behind a one-time link (2 minutes), and the bridge sends `{"cmd": "fetch", "user_id", "url"}`. The Pi downloads the photos over HTTPS, keeps only the face embeddings, and answers `{"state": "done", "stored": n}` or `{"state": "failed", "reason"}`. The bridge passes the answer on as `locker/event/enrol`, and the API returns it to the browser. `{"cmd": "delete", "user_id"}` removes a person's embeddings (on account delete or face removal).
-Test the failure path by hand: `as_bridge -t locker/gateway/enrol/cmd -m '{"request_id": "t1", "cmd": "fetch", "user_id": 999, "url": "https://example.com/nothing"}'`. `watch_all` shows the Pi's `enrol/progress` with `"state": "failed", "reason": "fetch_failed"`.
-Test it end to end (bridge on, `FAKE_EMBED=1`): open an invite link, accept, take the photos, and finish. The done step says the face was saved, and the Pi log shows the fetch. Or re-enrol from Settings → Face.
+**`locker/gateway/enroll/cmd` and `enroll/progress`.** Face enrollment. When someone signs up with a phone, the API keeps their photos in memory behind a one-time link (2 minutes), and the bridge sends `{"cmd": "fetch", "user_id", "url"}`. The Pi downloads the photos over HTTPS, keeps only the face embeddings, and answers `{"state": "done", "stored": n}` or `{"state": "failed", "reason"}`. The bridge passes the answer on as `locker/event/enroll`, and the API returns it to the browser. `{"cmd": "delete", "user_id"}` removes a person's embeddings (on account delete or face removal).
+Test the failure path by hand: `as_bridge -t locker/gateway/enroll/cmd -m '{"request_id": "t1", "cmd": "fetch", "user_id": 999, "url": "https://example.com/nothing"}'`. `watch_all` shows the Pi's `enroll/progress` with `"state": "failed", "reason": "fetch_failed"`.
+Test it end to end (bridge on, `FAKE_EMBED=1`): open an invite link, accept, take the photos, and finish. The done step says the face was saved, and the Pi log shows the fetch. Or re-enroll from Settings → Face.
 
 **`locker/gateway/face`.** One message per face attempt: `{"attempt_id", "attempt", "compared", "best_user_id", "score", "match", "liveness": {"result"}, "final"}`. The Pi only sends a frame to the liveness service after a match. The bridge stores every attempt in `face_attempts`. **The bridge doesn't unlock on a match yet** (backend README, "To be done"), so face pickup is still link-only.
 Test (bridge on): `as_gateway -t locker/gateway/face -m '{"attempt_id": "6f1c1b3e-0000-4000-8000-000000000001", "attempt": 1, "compared": 1, "best_user_id": 7, "score": 0.42, "match": false, "liveness": {"result": "skipped"}, "final": false}'`. It appears in `watch_all`, and as a row in the `face_attempts` table.
@@ -266,11 +206,11 @@ These never leave the VM. Watch them with `watch_all 'locker/event/#'` and `watc
 
 | Topic | Direction | What it carries |
 |---|---|---|
-| `locker/web/request` | API → bridge | What a page asked for: `drop.start`, `drop.abort`, `pickup.unlock`, `admin.takeout`, `enrol.start`, `face.delete`, `alert.bad_codes` |
+| `locker/web/request` | API → bridge | What a page asked for: `drop.start`, `drop.abort`, `pickup.unlock`, `admin.takeout`, `enroll.start`, `face.delete`, `alert.bad_codes` |
 | `locker/event/flow` | bridge → API | Each step of a drop-off, pickup or takeout (`compartment_assigned`, `door_closed`, `stored`, `unlocked`, `collected`, `timeout`, `full`, `error` + `reason`). The API forwards them to the courier and pickup pages as live updates. |
 | `locker/event/compartment` | bridge → API | A compartment's new state: `free`, `unlocked_outside`, `stored`, `open_inside`, `fault` |
 | `locker/event/order` | bridge → API | An order's new status: `stored`, `collected`, `removed_by_admin`, ... |
-| `locker/event/enrol` | bridge → API | The Pi's enrolment answer, passed on |
+| `locker/event/enroll` | bridge → API | The Pi's enrollment answer, passed on |
 | `locker/alert/<type>` | any → bridge, API | Alerts. The bridge stores and posts them; the API pushes them to the admin pages. |
 
 ## 7. The ESP32 node

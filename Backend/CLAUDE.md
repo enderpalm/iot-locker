@@ -15,7 +15,7 @@ FastAPI API + bridge (the locker state machine) + PostgreSQL/TimescaleDB + Mosqu
 - Outcomes flow back as `locker/event/*`. `app/main.py:relay` maps them to SSE channels (`user:<id>`, `drop:<order>`, `pickup:<order>`, `admin`). In-app notifications go through `pg_notify`.
 - Raw SQL with asyncpg (`app/db.py` helpers). No ORM. `schema.sql` here is a **copy** of `docs/schema.sql`: change both.
 - Errors are always `ApiError(status, code, message, **extra)` → `{"error": {code, message, ...}}`. The frontend branches on `code`.
-- Phone enrolment: photos stay in API memory behind a one-time `/api/gateway/enrol/{token}` link that the Pi pulls. Never write photos to disk, the DB or MQTT.
+- Phone enrollment: photos stay in API memory behind a one-time `/api/gateway/enroll/{token}` link that the Pi pulls. Never write photos to disk, the DB or MQTT.
 - Face consent: `consent_at` is set only when photos are actually sent.
 
 ## Mock mode
@@ -24,7 +24,7 @@ Everything mock lives in `app/mock/` and is loaded only by the `if settings.MOCK
 ## Gotchas
 - aiomqtt doesn't run on the Windows Proactor loop. Real (non-mock) mode only runs on Linux/Docker.
 - Settings come from `os.environ` (`app/settings.py`); `uv run --env-file .env` loads them. Tuning knobs (`TTL_S`, `PRESENT_G`, …) are for real hardware, so keep them configurable.
-- `rate_limit` and the enrolment photo store are in-memory: one API process only.
+- `rate_limit` and the enrollment photo store are in-memory: one API process only.
 
 ## Style
 Smallest change that works: stdlib and existing deps first, no new abstractions. Mark a deliberate shortcut with a `ponytail:` comment naming its limit. Non-trivial logic gets one runnable check (pure functions in `tests/test_bridge.py`, flows in the smoke test). Commit one purpose per commit, and keep the README's "To be done" list current.
