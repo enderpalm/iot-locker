@@ -1,10 +1,11 @@
+\set ON_ERROR_STOP on
 -- Demo data for the Grafana dashboard. For a demo or mock database only.
 -- Run from the Backend folder:
 --   docker compose exec -T db psql -U vault -d vault < grafana/demo-data.sql
--- Safe to re-run: it removes the earlier demo orders, demo user, demo alerts and demo face attempts first,
--- and the last 24 h of telemetry (so a re-run does not double the line charts).
+-- Safe to re-run: it removes the earlier demo orders, demo user, demo alerts and demo face attempts first.
+-- Telemetry rows are not tagged, so each run adds another 24 h copy of them (the old copies stay). This is accepted.
 -- ponytail: the time-series demo rows can't be told apart from real ones, and they age out with the 30-day
--- retention. Use this script only before the real locker is connected (the 24 h telemetry delete would erase real data).
+-- retention. Use this script only on a demo database, before the real locker is connected.
 -- Demo markers: user discord_id 'demo-dashboard', orders note 'demo-data', alerts detail 'demo-data',
 -- face_attempts compared = 99.
 BEGIN;
@@ -14,9 +15,6 @@ DELETE FROM orders WHERE user_id IN (SELECT id FROM users WHERE discord_id = 'de
 DELETE FROM users WHERE discord_id = 'demo-dashboard';
 DELETE FROM alerts WHERE detail = 'demo-data';
 DELETE FROM face_attempts WHERE compared = 99;
-DELETE FROM telemetry_weight WHERE ts > now() - interval '25 hours';
-DELETE FROM telemetry_doors  WHERE ts > now() - interval '25 hours';
-DELETE FROM telemetry_env    WHERE ts > now() - interval '25 hours';
 
 INSERT INTO users (discord_id, display_name, role) VALUES ('demo-dashboard', 'Dashboard demo', 'recipient');
 

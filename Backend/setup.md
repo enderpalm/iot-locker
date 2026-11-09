@@ -1,6 +1,6 @@
 # Running the backend on AWS Lightsail
 
-One small Ubuntu VM runs everything: the database, the API, Caddy (HTTPS) and the Grafana dashboard. Later it can also run the MQTT broker and bridge for the real locker. This guide covers setting it up, keeping it running, updating it, and what to do when it isn't needed.
+One small Ubuntu VM runs everything: the database, the API and Caddy (HTTPS). It can also run the Grafana dashboard, and later the MQTT broker and bridge for the real locker. This guide covers setting it up, keeping it running, updating it, and what to do when it isn't needed.
 
 Commands marked **[VM]** run in the VM's terminal (Lightsail → your instance → **Connect using SSH**). Run them from `~/iot-locker/Backend` unless it says otherwise.
 
@@ -99,7 +99,7 @@ docker compose --profile cloud up -d --build
 docker compose ps
 ```
 
-The first run takes a few minutes. `db`, `api`, `caddy` and `grafana` should be `running`. The dashboard needs one more step: see "Dashboard" in the README.
+The first run takes a few minutes. `db`, `api` and `caddy` should be `running`. Grafana is not started by `--profile cloud`: to add the dashboard, follow "Dashboard" in the README.
 
 ## 5. Check that it works
 

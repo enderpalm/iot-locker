@@ -1,5 +1,6 @@
 # `docker compose up -d`                  -> db + api (set MOCK_MODE=1 in .env to run with no hardware)
-# `docker compose --profile cloud up -d`  -> also Caddy (public HTTPS for $DOMAIN on ports 80/443) and Grafana at /grafana/
+# `docker compose --profile cloud up -d`  -> also Caddy: public HTTPS for $DOMAIN on ports 80/443
+# `docker compose --profile dashboard up -d grafana` -> Grafana at /grafana/ (needs its passwords first: README "Dashboard")
 # `docker compose --profile real up -d`   -> also mosquitto + bridge, for the real locker
 # Cloud host, mock mode: --profile cloud. Cloud host, real locker: --profile cloud --profile real.
 services:
@@ -45,7 +46,7 @@ services:
     restart: unless-stopped
 
   grafana:
-    profiles: [cloud]
+    profiles: [dashboard]
     image: grafana/grafana-oss:11.3.0
     environment:
       GF_SERVER_ROOT_URL: https://${DOMAIN:-}/grafana/

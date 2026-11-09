@@ -167,12 +167,14 @@ To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` bl
 
 Grafana shows live and historical sensor data (load cells, doors, presence, alerts, pickups). It reads only views and time series through the read-only database role `grafana_ro`, so it never sees names.
 
+Grafana has its own profile, `dashboard`, so a routine `--profile cloud` update never starts it with a default password. Without the profile, `/grafana/` just returns 502. Do the steps in this order:
+
 1. Set `GRAFANA_ADMIN_PASSWORD` and `GRAFANA_DB_PASSWORD` in `.env`.
 2. Give the database role its password, once: `docker compose exec db psql -U vault -d vault -c "ALTER ROLE grafana_ro LOGIN PASSWORD '<GRAFANA_DB_PASSWORD>'"`
-3. `docker compose --profile cloud up -d grafana`
+3. `docker compose --profile cloud --profile dashboard up -d grafana caddy`
 4. Open `https://<DOMAIN>/grafana/` and log in as `admin` with `GRAFANA_ADMIN_PASSWORD`. The dashboard is "Anti-Fanum Tax Vault" in the folder "Vault".
 
-The real locker doesn't exist yet, so fill the panels with demo data (safe to re-run, use it only before the real locker is connected):
+The real locker doesn't exist yet, so fill the panels with demo data. Use it only on a demo database, before the real locker is connected. Re-running tops up the demo rows (another copy of the sensor rows each time); it doesn't reset the sensor history.
 
 `docker compose exec -T db psql -U vault -d vault < grafana/demo-data.sql`
 
