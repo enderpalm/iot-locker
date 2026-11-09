@@ -6,7 +6,7 @@ This program runs on the Raspberry Pi at the locker. It does the face recognitio
 - It keeps the list of people who have a parcel waiting, which the backend sends on `locker/gateway/waiting`.
 - **Face pickup:** it detects and embeds the face, then compares it **only** with the people who have a parcel waiting. If there's a match, it sends that one frame to the cloud liveness service, then publishes the result on `locker/gateway/face`. The backend's bridge decides whether to unlock.
 - **Phone enrollment:** when it gets `locker/gateway/enroll/cmd` `fetch`, it downloads the photos once from the API's one-time link and keeps only the face embeddings (`embeddings.json`, never the photos). It answers on `locker/gateway/enroll/progress`.
-- **Face delete:** `enroll/cmd` `delete` removes that person's embeddings.
+- **Face delete:** `enroll/cmd` `delete` removes that person's embeddings. Commands sent while the Pi is offline are delivered when it reconnects.
 - **Sensors** (`hardware.py`): the PIR presence sensor, the light sensor and the face LED. It publishes `locker/gateway/presence` and `locker/gateway/light`, and wakes the camera only when someone is there and a parcel is waiting.
 
 The full topic and payload list is in the project's `docs/mqtt-topics.md`.

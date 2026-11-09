@@ -116,8 +116,10 @@ class Gateway:
             if m.get("cmd") == "fetch":
                 asyncio.create_task(self.enroll_fetch(m))   # don't block the message loop on HTTP
             elif m.get("cmd") == "delete":
-                self.known.pop(m["user_id"], None)
+                uid = m["user_id"]
+                self.known.pop(uid, None)
                 self.save()
+                log.info("deleted embeddings for %s", uid)
             elif m.get("cmd") == "capture":   # ponytail: Pi-camera enrollment not built yet
                 await self.progress(m, "failed", reason="not_built")
 
@@ -172,8 +174,13 @@ class Gateway:
         will = aiomqtt.Will(f"{T}/status", json.dumps({"online": False}), qos=1, retain=True)
         while True:
             try:
+                # ponytail: persistent session, so the broker queues QoS 1 enroll/cmd while the Pi is offline
+                # and delivers it on reconnect. Stale fetch commands also arrive, and fail harmlessly with
+                # fetch_failed (their one-time link has expired). If the session is ever lost, upgrade to a
+                # retained enrolled-users list.
                 async with aiomqtt.Client(MQTT_HOST, MQTT_PORT, identifier="gateway", username=MQTT_USER,
-                                          password=MQTT_PASSWORD or None, will=will, tls_context=tls) as c:
+                                          password=MQTT_PASSWORD or None, will=will, tls_context=tls,
+                                          clean_session=False) as c:
                     self.client = c
                     for t in ("waiting", "feedback", "enroll/cmd"):
                         await c.subscribe(f"{T}/{t}", qos=1)

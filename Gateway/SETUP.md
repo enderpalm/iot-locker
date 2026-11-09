@@ -151,6 +151,12 @@ Wave at the PIR and ask the VM person to watch `locker/gateway/presence` in `wat
 
 **`enroll/cmd` and `enroll/progress`.** Failure path: the VM person runs `as_bridge -t locker/gateway/enroll/cmd -m '{"request_id": "t1", "cmd": "fetch", "user_id": 999, "url": "https://example.com/nothing"}'`. `watch_all` shows the Pi's `enroll/progress` with `"state": "failed", "reason": "fetch_failed"`. End to end (bridge on, `FAKE_EMBED=1`): enroll through an invite link on the website. The done step says the face was saved, and the Pi log shows the fetch.
 
+Offline delete: commands sent while the Pi is offline are delivered when it reconnects. To check it:
+1. `sudo systemctl stop vault-gateway`.
+2. On the VM, with the `as_bridge` helper from the Backend branch's mqtt.md section 5: `as_bridge -q 1 -t locker/gateway/enroll/cmd -m '{"request_id": "t2", "cmd": "delete", "user_id": 999}'`.
+3. `sudo systemctl start vault-gateway`.
+4. `journalctl -u vault-gateway` shows that the delete was handled.
+
 **`face`.** `as_gateway -t locker/gateway/face -m '{"attempt_id": "6f1c1b3e-0000-4000-8000-000000000001", "attempt": 1, "compared": 1, "best_user_id": 7, "score": 0.42, "match": false, "liveness": {"result": "skipped"}, "final": false}'`. It shows in `watch_all`, and as a row in `face_attempts` (bridge on).
 
 **`feedback`.** The VM person runs `as_bridge -t locker/gateway/feedback -m '{"attempt_id": "x", "result": "denied"}'`. The Pi log shows `feedback: denied`.
