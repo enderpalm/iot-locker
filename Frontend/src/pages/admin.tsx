@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
 import { Activity, AlertTriangle, Clock, Copy, Eraser, LayoutGrid, Link2, MessageSquare, Package, RefreshCw, ScanFace, Users } from 'lucide-react'
-import { api, events, useMe, useMode } from '../api'
+import { API, api, events, useMe, useMode } from '../api'
 import { Broc, Locker, type DoorState } from '../art'
 import { Banner, Button, Chip, Dialog, Dots, Empty, toast } from '../ui'
 import { ago, alertLabel, compartmentView, healthChip, hoursLeft, inviteChip, kg, personName, untilLabel, type Person } from '../status'
@@ -72,7 +72,7 @@ export function AdminOverview() {
   const tiles: [string, number, string][] = [['Waiting', data.counts.stored, ''], ['Late', data.counts.late, 'var(--ember)'],
     ['Overdue', data.counts.overdue, 'var(--danger)'], ['Open alerts', data.counts.open_alerts, 'var(--danger)']]
   return <>
-    <h1 style={{ fontSize: '2.4rem' }}>Locker overview</h1>
+    <div className="spread"><h1 style={{ fontSize: '2.4rem' }}>Locker overview</h1><a href={`${API}/grafana/`} target="_blank" rel="noreferrer">Open dashboard</a></div>
     <div className="grid grid-2">
       {data.compartments.map((c, i) => (
         <article key={c.compartment} className="card row" style={{ alignItems: 'center', flexWrap: 'nowrap', gap: 20 }}>
