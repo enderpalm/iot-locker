@@ -95,6 +95,7 @@ class Gateway:
         self.client: aiomqtt.Client | None = None
         self.waiting: set[int] = set()
         self.known = load_known()
+        self.deleted_at: dict[int, float] = {}   # user_id -> monotonic time of the last delete (not persisted)
         self.attempt_no = 0
         self.paused_until = 0.0
 
@@ -118,6 +119,7 @@ class Gateway:
             elif m.get("cmd") == "delete":
                 uid = m["user_id"]
                 self.known.pop(uid, None)
+                self.deleted_at[uid] = time.monotonic()
                 self.save()
                 log.info("deleted embeddings for %s", uid)
             elif m.get("cmd") == "capture":   # ponytail: Pi-camera enrollment not built yet
@@ -129,6 +131,7 @@ class Gateway:
 
     async def enroll_fetch(self, m: dict):
         """Download the photos once, keep only embeddings, never the photos."""
+        started = time.monotonic()
         try:
             async with httpx.AsyncClient(timeout=20) as h:
                 photos = (await h.get(m["url"])).raise_for_status().json()["photos"]
@@ -138,6 +141,8 @@ class Gateway:
         del photos
         if not embs:
             return await self.progress(m, "failed", stored=0, reason="no_face_found")
+        if self.deleted_at.get(m["user_id"], 0.0) > started:   # a later delete wins over this in-flight fetch
+            return await self.progress(m, "failed", stored=0, reason="deleted")
         self.known[m["user_id"]] = embs
         self.save()
         await self.progress(m, "done", stored=len(embs))

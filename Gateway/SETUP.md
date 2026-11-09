@@ -65,6 +65,8 @@ sudo systemctl start vault-gateway
 
 Run only one copy. The gateway always connects with the client ID `gateway`, so a second copy kicks the first off, and they keep replacing each other.
 
+Never run a second gateway with the client ID `gateway` (for example a laptop test while the Pi runs): it takes over the persistent session and consumes the Pi's queued commands, including face deletes.
+
 When the gateway stops, the broker publishes its last will, `locker/gateway/status {"online": false}`, and the admin Health page shows the gateway as down (once the bridge runs).
 
 ## 4. Run on boot
