@@ -1,4 +1,4 @@
-from app.bridge import pick_compartment, settled_weight
+from app.bridge import interlock_ok, pick_compartment, settled_weight
 
 
 def tel(w1=0.0, w2=0.0, closed=True):
@@ -32,3 +32,19 @@ def test_settled_needs_full_window_and_low_spread():
     assert settled_weight(stable[:3], now=1.0) is None     # only 1 s of data
     noisy = [(0, 800), (1, 850), (2, 900), (2.5, 850)]
     assert settled_weight(noisy, now=2.5) is None
+
+
+LOCKED = {d: "locked" for d in ("c1_out", "c1_in", "c2_out", "c2_in")}
+
+
+def test_interlock_needs_both_doors_closed_and_other_latch_locked():
+    assert interlock_ok(tel(), LOCKED, "c1_in")
+    assert interlock_ok(tel(), LOCKED, "c2_out")
+    assert not interlock_ok(tel(closed=False), LOCKED, "c1_in")             # a door is open
+    assert not interlock_ok(tel(), {**LOCKED, "c1_out": "unlocked"}, "c1_in")  # other side unlatched
+    assert interlock_ok(tel(), {**LOCKED, "c2_out": "unlocked"}, "c1_in")    # other compartment doesn't matter
+
+
+def test_interlock_fail_secure_without_telemetry_or_lock_state():
+    assert not interlock_ok(None, LOCKED, "c1_in")                           # bridge just restarted
+    assert not interlock_ok(tel(), {}, "c1_in")                              # latch state unknown

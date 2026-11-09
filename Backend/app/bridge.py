@@ -24,6 +24,15 @@ def _doors_closed(tel, c):
     return tel["doors"].get(f"c{c}_out") and tel["doors"].get(f"c{c}_in")
 
 
+def interlock_ok(tel: dict | None, locks: dict, door: str) -> bool:
+    """Unlock only with both doors of the compartment closed and its other latch locked. Unknown = no."""
+    if not tel:
+        return False
+    c = int(door[1])
+    other = f"c{c}_in" if door.endswith("_out") else f"c{c}_out"
+    return bool(_doors_closed(tel, c)) and locks.get(other) == "locked"
+
+
 def pick_compartment(comps: dict[int, dict], tel: dict | None) -> int | None:
     """First compartment that is free, has both doors closed and reads empty. No telemetry = no pick."""
     if not tel:
@@ -108,7 +117,15 @@ async def _comps():
     return {r["id"]: r for r in rows if r["id"] not in S.jobs}
 
 
-async def _unlock(job: Job):
+async def _unlock(job: Job) -> bool:
+    if not interlock_ok(S.tel, S.locks, job.door):
+        await bus.publish("locker/alert/interlock_fault", {
+            "type": "interlock_fault", "door": job.door,
+            "detail": "bridge refused unlock: doors not closed or other latch not locked"})
+        if job.kind == "drop":
+            await db.execute("UPDATE drop_sessions SET status = 'aborted' WHERE id = $1", job.session_id)
+        await _flow(job, "error", reason="interlock")
+        return False
     S.jobs[job.compartment] = job
     await bus.publish("locker/node/cmd", {"request_id": job.request_id, "cmd": "unlock",
                                            "door": job.door, "ttl_s": settings.TTL_S})
@@ -119,6 +136,7 @@ async def _unlock(job: Job):
             S.jobs.pop(job.compartment)
             await _flow(job, "error", reason="node_unavailable")
     asyncio.create_task(ack_watchdog())
+    return True
 
 
 # ---- web/request -----------------------------------------------------------
