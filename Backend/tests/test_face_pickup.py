@@ -108,3 +108,38 @@ def test_ack_watchdog_of_face_job_is_denied_without_flow(rig, monkeypatch):
     asyncio.run(go())
     assert [f["result"] for f in rig.topics("locker/gateway/feedback")] == ["denied"]
     assert not rig.topics("locker/event/flow") and not bridge.S.jobs
+
+
+def test_duplicate_face_attempt_is_ignored(rig):
+    rig.row = {"id": 42, "user_id": 7, "compartment": 1}
+
+    async def go():
+        await on_face("locker/gateway/face", OK)
+        rig.pub.clear(), rig.sql.clear()
+        await on_face("locker/gateway/face", OK)   # QoS 1 redelivery
+    asyncio.run(go())
+    assert rig.sql == [] and rig.pub == []
+
+
+def test_link_pickup_refused_by_interlock_sends_flow_error(rig):
+    rig.row = {"id": 42, "user_id": 7, "compartment": 1}
+    bridge.S.tel = None
+    asyncio.run(bridge.on_request("t", {"type": "pickup.unlock", "order_id": 42, "request_id": "r1"}))
+    assert not rig.topics("locker/node/cmd") and not bridge.S.jobs
+    flow = rig.topics("locker/event/flow")
+    assert len(flow) == 1 and flow[0]["result"] == "error" and flow[0]["reason"] == "interlock"
+
+
+def test_drop_start_refused_by_interlock_aborts_session(rig, monkeypatch):
+    rig.row = {"id": 5, "user_id": 7}
+
+    async def fetch(sql, *a):
+        return [{"id": 1, "state": "free", "empty_weight_g": 0.0}]
+    monkeypatch.setattr(bridge.db, "fetch", fetch)
+    bridge.S.tel["weight_g"] = {"1": 0.0}
+    bridge.S.locks["c1_in"] = "unlocked"   # doors closed, but the other latch is open
+    asyncio.run(bridge.on_request("t", {"type": "drop.start", "order_id": 5, "request_id": "r2", "session_id": "s1"}))
+    assert not rig.topics("locker/node/cmd") and not bridge.S.jobs
+    assert [a for s, a in rig.sql if s.startswith("UPDATE drop_sessions SET status = 'aborted'")] == [("s1",)]
+    flow = rig.topics("locker/event/flow")
+    assert len(flow) == 1 and flow[0]["flow"] == "drop" and flow[0]["reason"] == "interlock"

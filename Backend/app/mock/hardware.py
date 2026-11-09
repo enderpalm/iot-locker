@@ -158,6 +158,7 @@ async def set_scenario(name: str):
         if not o:
             raise ApiError(409, "nothing_waiting", "Store a parcel first, then try face pickup.")
         ok = name == "pickup_face_ok"
+        SCENARIO = "drop_ok"   # a leftover pickup_parcel_left / interlock_refused would hijack the door playback
         await bus.publish("locker/gateway/face", {
             "attempt_id": str(uuid.uuid4()), "attempt": 1, "compared": 1, "best_user_id": o["user_id"],
             "score": 0.82, "match": True, "final": True,

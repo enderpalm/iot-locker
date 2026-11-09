@@ -391,6 +391,8 @@ async def on_env(topic, m):
 
 
 async def on_face(_topic, m):
+    if any(j.attempt_id == m["attempt_id"] for j in S.jobs.values()):
+        return   # QoS 1 duplicate of an attempt already being handled
     lv = m.get("liveness") or {}
     await db.execute("INSERT INTO face_attempts (ts, attempt_id, attempt_no, compared, score, match, "
                      "liveness_result, liveness_score, latency_ms) VALUES (now(),$1,$2,$3,$4,$5,$6,$7,$8)",
