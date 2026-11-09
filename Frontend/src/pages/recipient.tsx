@@ -225,7 +225,7 @@ export function Settings() {
   async function setDiscord(on: boolean) {
     try { await api('/me/settings', { method: 'PATCH', body: { discord_notifications: on } }); await reload() } catch (e) { fail(e) }
   }
-  async function enrol(photos: string[]) {
+  async function enroll(photos: string[]) {
     setBusy(true)
     try {
       const r = await api<{ stored: number }>('/me/face', { body: { photos } })
@@ -266,10 +266,10 @@ export function Settings() {
           {!me.consent_at && !agree ? <>
             <ConsentText />
             <label className="check"><input type="checkbox" checked={agree} onChange={e => setAgree(e.target.checked)} />I agree to face recognition for parcel pickup.</label>
-          </> : <FaceCamera busy={busy} onDone={enrol} />}
+          </> : <FaceCamera busy={busy} onDone={enroll} />}
           <Button variant="ghost" onClick={() => setEnrolling(false)} disabled={busy}>Cancel</Button>
         </> : <div className="row">
-          <Button variant="secondary" onClick={() => setEnrolling(true)}><ScanFace size={20} />{me.face_enrolled ? 'Re-enrol with my phone' : 'Set up with my phone'}</Button>
+          <Button variant="secondary" onClick={() => setEnrolling(true)}><ScanFace size={20} />{me.face_enrolled ? 'Re-enroll with my phone' : 'Set up with my phone'}</Button>
           {me.face_enrolled && <Button variant="ghost" onClick={deleteFace}>Delete face data</Button>}
         </div>}
       </section>

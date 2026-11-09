@@ -104,16 +104,16 @@ export function AdminOverview() {
 
 /* ---------- Users ---------- */
 type AUser = Person & { role: Role; status: string; banned_until: string | null; face_enrolled: boolean; waiting_parcels: number; late_count: number; overdue_count: number; warning_count: number }
-type Enrol = { u: AUser; step: number; hint: string; state: 'running' | 'done' | 'failed'; reason: string }
-const ENROL_FAIL: Record<string, string> = { no_face_found: 'No face was found. Ask them to face the camera and try again.', timeout: "The locker didn't answer in time." }
+type Enroll = { u: AUser; step: number; hint: string; state: 'running' | 'done' | 'failed'; reason: string }
+const ENROLL_FAIL: Record<string, string> = { no_face_found: 'No face was found. Ask them to face the camera and try again.', timeout: "The locker didn't answer in time." }
 const isBanned = (u: AUser) => u.status === 'banned' && (!u.banned_until || Date.parse(u.banned_until) > Date.now())
 
 export function AdminUsers() {
   const { me } = useMe()
   const { data, err, reload } = useLive<{ items: AUser[] }>('/admin/users', ['order', 'wiped'])
   const [busy, setBusy] = useState(false)
-  const [enrol, setEnrol] = useState<Enrol | null>(null)
-  const stopEnrol = useRef<() => void>()
+  const [enroll, setEnroll] = useState<Enroll | null>(null)
+  const stopEnroll = useRef<() => void>()
   const [warn, setWarn] = useState<WarnTarget | null>(null)
   const [ban, setBan] = useState<AUser | null>(null)
   const [hours, setHours] = useState(24)
@@ -144,7 +144,7 @@ export function AdminUsers() {
       window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close)
     }
   }, [manage])
-  useEffect(() => () => stopEnrol.current?.(), [])
+  useEffect(() => () => stopEnroll.current?.(), [])
   if (!data || !me) return <Loading err={err} />
   const canDemote = me.role === 'superadmin'
 
@@ -153,20 +153,20 @@ export function AdminUsers() {
     // Refresh first, so the list already shows the change when the message appears.
     try { await fn(); await reload(); toast(done); after?.() } catch (e) { fail(e) } finally { setBusy(false) }
   }
-  async function startEnrol(u: AUser) {
-    setEnrol({ u, step: 0, hint: '', state: 'running', reason: '' })
+  async function startEnroll(u: AUser) {
+    setEnroll({ u, step: 0, hint: '', state: 'running', reason: '' })
     try {
       const { request_id } = await api<{ request_id: string }>(`/admin/users/${u.id}/face/capture`, { method: 'POST' })
       // Close on the last event: a finished stream would otherwise be reopened by the browser.
-      const finish = (state: 'done' | 'failed', reason = '') => { stopEnrol.current?.(); setEnrol(e => e && { ...e, state, step: state === 'done' ? 5 : e.step, reason }); reload() }
-      stopEnrol.current = events(`/admin/users/${u.id}/face/capture/${request_id}/events`, {
-        capturing: d => setEnrol(e => e && { ...e, step: d.step ?? e.step, hint: d.hint ?? '' }),
+      const finish = (state: 'done' | 'failed', reason = '') => { stopEnroll.current?.(); setEnroll(e => e && { ...e, state, step: state === 'done' ? 5 : e.step, reason }); reload() }
+      stopEnroll.current = events(`/admin/users/${u.id}/face/capture/${request_id}/events`, {
+        capturing: d => setEnroll(e => e && { ...e, step: d.step ?? e.step, hint: d.hint ?? '' }),
         done: () => finish('done'),
         failed: d => finish('failed', d.reason ?? ''),
       })
-    } catch (e) { setEnrol(null); fail(e) }
+    } catch (e) { setEnroll(null); fail(e) }
   }
-  const closeEnrol = () => { stopEnrol.current?.(); setEnrol(null) }
+  const closeEnroll = () => { stopEnroll.current?.(); setEnroll(null) }
   const name = (u: AUser) => personName(u)
 
   return <>
@@ -181,7 +181,7 @@ export function AdminUsers() {
               <tr key={u.id}>
                 <td><div className="row" style={{ flexWrap: 'nowrap' }}><span className="avatar" style={{ background: COLOURS[u.id % COLOURS.length] }}>{name(u)[0]}</span><span><b>{name(u)}</b><br /><span className="small muted" style={{ textTransform: 'capitalize' }}>{u.role}</span></span></div></td>
                 <td>{isBanned(u) ? <><Chip status="banned" label="Timed out" />{u.banned_until && <div className="small muted">until {untilLabel(u.banned_until)}</div>}</> : <Chip status="active" />}</td>
-                <td>{u.face_enrolled ? 'Yes' : <Button size="s" variant="secondary" onClick={() => startEnrol(u)}><ScanFace size={16} />Enrol</Button>}</td>
+                <td>{u.face_enrolled ? 'Yes' : <Button size="s" variant="secondary" onClick={() => startEnroll(u)}><ScanFace size={16} />Enroll</Button>}</td>
                 <td className="num">{u.waiting_parcels}</td>
                 <td className="num">{u.late_count}</td>
                 <td className={`num ${u.overdue_count ? 'hot' : ''}`}>{u.overdue_count}</td>
@@ -198,15 +198,15 @@ export function AdminUsers() {
         </tbody>
       </table>
     </div>
-    <Dialog open={!!enrol} onClose={closeEnrol} label="Enrol face at the locker"
-      actions={<Button variant={enrol?.state === 'done' ? 'primary' : 'secondary'} onClick={closeEnrol}>{enrol?.state === 'running' ? 'Cancel' : 'Done'}</Button>}>
-      {enrol && <div className="stack" style={{ textAlign: 'center' }}>
-        {enrol.state === 'done' ? <Broc pose="celebrate" size={130} className="wobble" style={{ margin: '0 auto' }} /> : <ScanFace size={72} style={{ margin: '0 auto' }} />}
-        <h2 style={{ fontSize: '1.5rem' }}>{enrol.state === 'done' ? `${name(enrol.u)} is enrolled` : enrol.state === 'failed' ? 'Enrolment failed' : `Enrolling ${name(enrol.u)} at the locker`}</h2>
-        <p className="muted" aria-live="polite">{enrol.state === 'done' ? 'Face pickup is ready for them.'
-          : enrol.state === 'failed' ? ENROL_FAIL[enrol.reason] ?? 'Something went wrong. Try again.'
-          : `Ask them to face the inside camera. ${enrol.step} of 5${enrol.hint ? ` · ${enrol.hint}` : ''}`}</p>
-        <Dots total={5} now={enrol.step} />
+    <Dialog open={!!enroll} onClose={closeEnroll} label="Enroll face at the locker"
+      actions={<Button variant={enroll?.state === 'done' ? 'primary' : 'secondary'} onClick={closeEnroll}>{enroll?.state === 'running' ? 'Cancel' : 'Done'}</Button>}>
+      {enroll && <div className="stack" style={{ textAlign: 'center' }}>
+        {enroll.state === 'done' ? <Broc pose="celebrate" size={130} className="wobble" style={{ margin: '0 auto' }} /> : <ScanFace size={72} style={{ margin: '0 auto' }} />}
+        <h2 style={{ fontSize: '1.5rem' }}>{enroll.state === 'done' ? `${name(enroll.u)} is enrolled` : enroll.state === 'failed' ? 'Enrollment failed' : `Enrolling ${name(enroll.u)} at the locker`}</h2>
+        <p className="muted" aria-live="polite">{enroll.state === 'done' ? 'Face pickup is ready for them.'
+          : enroll.state === 'failed' ? ENROLL_FAIL[enroll.reason] ?? 'Something went wrong. Try again.'
+          : `Ask them to face the inside camera. ${enroll.step} of 5${enroll.hint ? ` · ${enroll.hint}` : ''}`}</p>
+        <Dots total={5} now={enroll.step} />
         <p className="small muted">No images are shown or stored in the browser.</p>
       </div>}
     </Dialog>
@@ -250,7 +250,7 @@ export function AdminUsers() {
           {roleChange?.to === 'admin' ? 'Make admin' : 'Remove admin'}</Button></>}>
       <h2 style={{ fontSize: '1.5rem' }}>{roleChange?.to === 'admin' ? `Make ${roleChange && name(roleChange.u)} an admin?` : `Remove ${roleChange && name(roleChange.u)} as admin?`}</h2>
       <p className="muted" style={{ margin: 0 }}>{roleChange?.to === 'admin'
-        ? 'Admins can see every order, take out parcels, enrol faces, warn and time out recipients.'
+        ? 'Admins can see every order, take out parcels, enroll faces, warn and time out recipients.'
         : 'They keep their account and parcels but lose the admin pages.'}</p>
     </Dialog>
   </>
