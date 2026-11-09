@@ -1,7 +1,20 @@
 // Run with `npm test` (Node's built-in runner, no test framework).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ago, appPath, timeLabel, uiStatus, untilLabel, when, type Order, personName, healthChip, compartmentView, alertLabel, inviteChip, kg, hoursLeft } from './status.ts'
+import { ago, appPath, timeLabel, uiStatus, untilLabel, when, type Order, personName, healthChip, compartmentView, alertLabel, inviteChip, kg, hoursLeft, niceMax, tickLabel, duration, median, doorRuns } from './status.ts'
+
+test('dashboard helpers', () => {
+  assert.deepEqual([niceMax(0), niceMax(0.3), niceMax(1420), niceMax(5), niceMax(6)], [1, 0.5, 2000, 5, 10])
+  assert.equal(tickLabel(new Date(2026, 10, 8, 9, 5).getTime(), 6 * 36e5), '09:05')
+  assert.equal(tickLabel(new Date(2026, 10, 8, 9, 5).getTime(), 864e5 + 500), '09:05')   // 24 h window, a moment later
+  assert.equal(tickLabel(new Date(2026, 10, 3, 9, 5).getTime(), 7 * 864e5), '3 Nov')
+  assert.deepEqual([duration(45), duration(250), duration(120), duration(3000)], ['45 m', '4 h 10 m', '2 h', '2 d 2 h'])
+  assert.deepEqual([median([]), median([3, 1, 2]), median([4, 1, 3, 2])], [null, 2, 2.5])
+  const iso = (m: number) => new Date(m * 6e4).toISOString()
+  // 0..10 no data, 10..30 locked (two buckets merge), 30..40 opened (closed again by its end), held closed to 60
+  assert.deepEqual(doorRuns([{ t: iso(10), state: 2, last: 2 }, { t: iso(20), state: 2, last: 2 }, { t: iso(30), state: 0, last: 1 }], 6e5, 0, 36e5)
+    .map(r => [r.state, r.from / 6e4, r.to / 6e4]), [[null, 0, 10], [2, 10, 30], [0, 30, 40], [1, 40, 60]])
+})
 
 const base: Order = {
   id: 1, delivery_app: 'Grab', note: null, code: '482', status: 'created', compartment: null,

@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
-import { Activity, AlertTriangle, Clock, Copy, Eraser, LayoutGrid, Link2, MessageSquare, Package, RefreshCw, ScanFace, Users } from 'lucide-react'
+import { Activity, AlertTriangle, BarChart3, Clock, Copy, Eraser, LayoutGrid, Link2, MessageSquare, Package, RefreshCw, ScanFace, Users } from 'lucide-react'
 import { API, api, events, useMe, useMode } from '../api'
 import { Broc, Locker, type DoorState } from '../art'
 import { Banner, Button, Chip, Dialog, Dots, Empty, toast } from '../ui'
-import { ago, alertLabel, compartmentView, healthChip, hoursLeft, inviteChip, kg, personName, untilLabel, type Person } from '../status'
+import { ago, alertLabel, compartmentView, doorRuns, duration, healthChip, hoursLeft, inviteChip, kg, median, niceMax, personName, tickLabel, untilLabel, type Person } from '../status'
 
 type Role = 'superadmin' | 'admin' | 'recipient'
 type Alert = { id: number; type: string; door: string | null; detail: string | null; created_at: string; acked_at: string | null }
@@ -24,7 +24,7 @@ function useLive<T>(path: string, on: string[] = []) {
 const Loading = ({ err }: { err: string | null }) => err ? <Banner tone="danger">{err}</Banner> : <p className="muted" aria-live="polite">Loading…</p>
 
 const SIDE: [string, string, typeof Users][] = [
-  ['/admin', 'Overview', LayoutGrid], ['/admin/users', 'Users', Users], ['/admin/overdue', 'Overdue', Clock],
+  ['/admin', 'Overview', LayoutGrid], ['/admin/dashboard', 'Dashboard', BarChart3], ['/admin/users', 'Users', Users], ['/admin/overdue', 'Overdue', Clock],
   ['/admin/alerts', 'Alerts', AlertTriangle], ['/admin/invites', 'Invites', Link2], ['/admin/health', 'Health', Activity],
 ]
 export function AdminLayout() {
@@ -72,7 +72,7 @@ export function AdminOverview() {
   const tiles: [string, number, string][] = [['Waiting', data.counts.stored, ''], ['Late', data.counts.late, 'var(--ember)'],
     ['Overdue', data.counts.overdue, 'var(--danger)'], ['Open alerts', data.counts.open_alerts, 'var(--danger)']]
   return <>
-    <div className="spread"><h1 style={{ fontSize: '2.4rem' }}>Locker overview</h1><a href={`${API}/grafana/`} target="_blank" rel="noreferrer">Open dashboard</a></div>
+    <div className="spread"><h1 style={{ fontSize: '2.4rem' }}>Locker overview</h1><Link to="/admin/dashboard">Open dashboard</Link></div>
     <div className="grid grid-2">
       {data.compartments.map((c, i) => (
         <article key={c.compartment} className="card row" style={{ alignItems: 'center', flexWrap: 'nowrap', gap: 20 }}>
@@ -452,5 +452,173 @@ export function AdminAlerts() {
         ))}
       </ul>
     )}
+  </>
+}
+
+/* ---------- Dashboard (the Grafana panels, drawn as inline SVG) ---------- */
+type Dash = {
+  since: string; history_since: string; bucket_s: number; compartments: Comp[]; alerts: Alert[]
+  env_now: { lux: number | null; present: boolean | null; last_present_at: string | null }
+  weight: { t: string; compartment: number; grams: number }[]
+  doors: { t: string; door: string; state: number; last: number }[]
+  env: { t: string; lux: number | null; present: boolean | null }[]
+  parcels_per_day: { day: string; parcels: number }[]
+  pickup_wait: { ts: string; method: string; wait_minutes: number }[]
+  pickup_method: { method: string; pickups: number }[]
+  failed_face: { day: string; failed: number }[]
+  alerts_by_type: { day: string; type: string; alerts: number }[]
+}
+const RANGES = [['6h', '6 h'], ['24h', '24 h'], ['7d', '7 d'], ['30d', '30 d']]
+const COMP_COLOUR = ['var(--fire)', 'var(--sky)']
+const METHODS: [string, string, string][] = [['face', 'Face', 'var(--green)'], ['link', 'Link', 'var(--sky)'], ['admin', 'Admin', 'var(--ember)']]
+const DOOR_STATES: [string, string][] = [['Open', 'var(--danger)'], ['Closed', 'var(--ember)'], ['Locked', 'var(--green)']]   // index = state
+const DOORS = [['c1_out', 'C1 outside'], ['c1_in', 'C1 inside'], ['c2_out', 'C2 outside'], ['c2_in', 'C2 inside']]
+const ALERT_COLOUR: Record<string, string> = {
+  forced_door: 'var(--danger)', door_left_open: 'var(--ember)', tamper: 'var(--muted)', interlock_fault: 'var(--fire)',
+  face_failures: 'var(--sky)', bad_codes: 'var(--sky-deep)', no_weight: 'var(--green)', liveness_unavailable: 'var(--ember-deep)',
+}
+const DAY = 864e5
+const countMax = (m: number) => Math.max(4, Math.ceil(m / 4) * 4)   // quarters stay whole numbers
+const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
+const Legend = ({ items }: { items: [string, string][] }) => <div className="legend">{items.map(([l, c]) => <span key={l}><i style={{ background: c }} />{l}</span>)}</div>
+const path = (pts: [number, number][]) => 'M' + pts.map(p => p.join(',')).join('L')
+
+/** Axes, gridlines and time ticks; `children` draws with the x (time) and y (value) scales. */
+function Chart({ from, to, max, unit = '', w = 500, h = 170, label, children }: {
+  from: number; to: number; max: number; unit?: string; w?: number; h?: number; label: string
+  children: (x: (t: number) => number, y: (v: number) => number) => ReactNode
+}) {
+  const L = 44, B = 22, T = 6
+  const x = (t: number) => L + (w - L) * (t - from) / (to - from), y = (v: number) => h - B - (h - B - T) * v / max
+  return (
+    <svg className="chart" viewBox={`0 0 ${w} ${h}`} role="img" aria-label={label}>
+      {[0, 1, 2, 3, 4].map(i => <g key={i}>
+        <line x1={L} x2={w} y1={y(max * i / 4)} y2={y(max * i / 4)} stroke="var(--line)" strokeDasharray={i ? '3 4' : undefined} />
+        <text x={0} y={y(max * i / 4) + 4}>{Number((max * i / 4).toPrecision(3))}{unit}</text>
+      </g>)}
+      {[0, 1, 2, 3, 4].map(i => { const t = from + (to - from) * i / 4; return <text key={`t${i}`} x={x(t)} y={h - 4} textAnchor={['start', 'middle', 'middle', 'middle', 'end'][i]}>{i === 4 ? 'now' : tickLabel(t, to - from)}</text> })}
+      {children(x, y)}
+    </svg>
+  )
+}
+
+/** Stacked daily bars. `days` maps a day's start (ms) to its stack, bottom first. */
+function DayBars({ from, to, days, label, w }: { from: number; to: number; days: Map<number, [number, string][]>; label: string; w?: number }) {
+  const max = countMax(Math.max(0, ...[...days.values()].map(s => sum(s.map(([v]) => v)))))
+  return <Chart from={from} to={to} max={max} label={label} w={w}>{(x, y) => [...days].map(([d, stack]) => {
+    let top = 0
+    const bw = x(d + DAY) - x(d)
+    return stack.map(([v, c], j) => { top += v; return <rect key={`${d}-${j}`} x={x(d) + bw * .18} width={bw * .64} y={y(top)} height={y(top - v) - y(top)} rx={2} fill={c} /> })
+  })}</Chart>
+}
+
+function byDay<T extends { day: string }>(rows: T[], stack: (r: T) => [number, string]) {
+  const m = new Map<number, [number, string][]>()
+  for (const r of rows) { const d = Date.parse(r.day); m.set(d, [...(m.get(d) ?? []), stack(r)]) }
+  return m
+}
+
+export function AdminDashboard() {
+  const [range, setRange] = useState('24h')
+  const { data, err, reload } = useLive<Dash>(`/admin/dashboard?range=${range}`, ['compartment', 'order', 'alert', 'alert_acked', 'wiped'])
+  useEffect(() => { const t = setInterval(reload, 30000); return () => clearInterval(t) }, [reload])   // telemetry is not pushed: poll like Grafana did
+  if (!data) return <Loading err={err} />
+  const now = Date.now(), from = Date.parse(data.since), hFrom = Date.parse(data.history_since), bucket = data.bucket_s * 1000
+  const hDays = Math.round((now - hFrom) / DAY), rangeText = RANGES.find(r => r[0] === range)![1]
+  const e = data.env_now
+  const waits = data.pickup_wait.map(w => w.wait_minutes), wait = median(waits)
+  const parcels = sum(data.parcels_per_day.map(p => p.parcels)), pickups = sum(data.pickup_method.map(p => p.pickups))
+  const pct = (m: string) => pickups ? Math.round(100 * (data.pickup_method.find(p => p.method === m)?.pickups ?? 0) / pickups) : 0
+  const weightMax = niceMax(Math.max(0, ...data.weight.map(w => w.grams)))
+  const lux = data.env.filter(r => r.lux != null), luxMax = niceMax(Math.max(0, ...lux.map(r => r.lux!)))
+  const waitMax = countMax(Math.max(0, ...waits) / 60)
+  const failed = sum(data.failed_face.map(f => f.failed))
+  const alertTypes = [...new Set(data.alerts_by_type.map(a => a.type))]
+  return <>
+    <div className="spread">
+      <div><h1 style={{ fontSize: '2.4rem', margin: 0 }}>Locker dashboard</h1><p className="muted" style={{ margin: '6px 0 0' }}>Live sensors and history.</p></div>
+      <div className="row">
+        <span className={`live ${err ? 'off' : ''}`} aria-live="polite"><i aria-hidden="true" />{err ? 'Not updating' : 'Live'}</span>
+        <div className="tabs" role="group" aria-label="Time range">{RANGES.map(([r, l]) => <button key={r} aria-pressed={range === r} onClick={() => setRange(r)}>{l}</button>)}</div>
+        {/* Backup view if this page breaks. Grafana has its own login and needs the backend's `dashboard` profile. */}
+        <a className="btn btn-secondary btn-s" href={`${API}/grafana/`} target="_blank" rel="noreferrer">Open Grafana<span className="sr-only"> (new tab)</span></a>
+      </div>
+    </div>
+    {err && <Banner tone="danger">{err}</Banner>}
+
+    <div className="sec"><h2>Right now</h2><span className="muted small">updates every 30 s and on every locker event</span></div>
+    <div className="grid grid-3">
+      {data.compartments.map(c => { const v = compartmentView(c.state); return (
+        <div key={c.compartment} className="card"><div className="spread"><span className="label">Compartment {c.compartment}</span><Chip status={v.chip} label={v.label} /></div>
+          <div className="big">{kg(c.grams)}</div><div className="small muted" style={{ marginTop: 6 }}>{c.order_id ? `Order #${c.order_id}` : 'Empty'} · changed {ago(c.updated_at)}</div></div>
+      ) })}
+      <div className="card"><div className="spread"><span className="label">At the locker</span>{e.present ? <Chip status="waiting" label="Someone there" /> : <Chip status="online" label="Nobody there" />}</div>
+        <div className="big">{e.lux == null ? 'no reading' : `${Math.round(e.lux)} lx`}</div>
+        <div className="small muted" style={{ marginTop: 6 }}>{e.last_present_at ? `Last person ${ago(e.last_present_at)}` : 'Nobody seen yet'}</div></div>
+    </div>
+    <div className="grid grid-2">
+      <section className="card span-all"><div className="spread"><h3 style={{ margin: 0 }}>Load cells</h3><Legend items={[['Compartment 1', COMP_COLOUR[0]], ['Compartment 2', COMP_COLOUR[1]]]} /></div>
+        <Chart from={from} to={now} max={weightMax} unit=" g" w={1000} h={200}
+          label={`Load cells, last ${rangeText}${range.endsWith('d') ? ', per-minute averages' : ''}. Now: ${data.compartments.map(c => `compartment ${c.compartment} ${kg(c.grams)}`).join(', ')}.`}>
+          {(x, y) => [1, 2].map(n => {
+            const pts = data.weight.filter(w => w.compartment === n).map(w => [x(Date.parse(w.t)), y(w.grams)] as [number, number])
+            if (!pts.length) return null
+            return <g key={n}><path d={`${path(pts)}L${pts[pts.length - 1][0]},${y(0)}L${pts[0][0]},${y(0)}Z`} fill={COMP_COLOUR[n - 1]} opacity={.12} />
+              <path d={path(pts)} fill="none" stroke={COMP_COLOUR[n - 1]} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" /></g>
+          })}
+        </Chart></section>
+      <section className="card"><h3 style={{ margin: 0 }}>Door states</h3><Legend items={[...DOOR_STATES].reverse()} />
+        <div className="timeline">
+          {DOORS.map(([id, name]) => {
+            const rows = data.doors.filter(d => d.door === id), runs = doorRuns(rows, bucket, from, now)
+            const opens = runs.filter(r => r.state === 0).length
+            return <Fragment key={id}><span>{name}</span>
+              <div className="hbar" role="img" aria-label={`${name}: ${rows.length ? `opened ${opens} time${opens === 1 ? '' : 's'}, now ${DOOR_STATES[rows[rows.length - 1].last][0].toLowerCase()}` : 'no data'}`}>
+                {runs.map(r => <i key={r.from} style={{ flex: r.to - r.from, background: r.state == null ? 'transparent' : DOOR_STATES[r.state][1] }} title={`${r.state == null ? 'No data' : DOOR_STATES[r.state][0]} ${tickLabel(r.from, now - from)}–${tickLabel(r.to, now - from)}`} />)}
+              </div></Fragment>
+          })}
+          <span /><div className="spread small muted"><span>{rangeText} ago</span><span>now</span></div>
+        </div></section>
+      <section className="card"><div className="spread"><h3 style={{ margin: 0 }}>Presence and light</h3><Legend items={[['Light', 'var(--ember)'], ['Person there', 'var(--sky)']]} /></div>
+        <Chart from={from} to={now} max={luxMax} unit=" lx"
+          label={`Light, last ${rangeText}: ${lux.length ? `between ${Math.round(Math.min(...lux.map(r => r.lux!)))} and ${Math.round(Math.max(...lux.map(r => r.lux!)))} lx` : 'no readings'}. Someone was there in ${data.env.filter(r => r.present).length} of ${data.env.length} intervals.`}>
+          {(x, y) => <>
+            {data.env.filter(r => r.present).map(r => { const t = Date.parse(r.t); return <rect key={r.t} x={x(t)} width={Math.max(2, x(t + bucket) - x(t))} y={y(luxMax)} height={y(0) - y(luxMax)} fill="var(--sky)" opacity={.3} /> })}
+            {lux.length > 0 && <path d={path(lux.map(r => [x(Date.parse(r.t)), y(r.lux!)]))} fill="none" stroke="var(--ember)" strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" />}
+          </>}
+        </Chart></section>
+      <section className="card span-all"><div className="spread"><h3 style={{ margin: 0 }}>Latest alerts</h3><Link to="/admin/alerts">See all</Link></div>
+        {data.alerts.length === 0 ? <p className="muted">No alerts yet.</p> : <ul className="list" style={{ marginTop: 8 }}>{data.alerts.map(a => (
+          <li key={a.id} className="spread" style={{ padding: '10px 0' }}><span><b>{alertLabel(a.type)}</b> <span className="muted small">· {[a.door && `door ${a.door}`, ago(a.created_at)].filter(Boolean).join(' · ')}</span></span><Chip status={a.acked_at ? 'acked' : 'open'} /></li>
+        ))}</ul>}</section>
+    </div>
+
+    <div className="sec"><h2>History</h2><span className="muted small">last {hDays} days</span></div>
+    <div className="grid grid-3">
+      <div className="card"><span className="label">Parcels</span><div className="big">{parcels}</div><div className="small muted">about {Math.round(parcels / hDays * 10) / 10} a day</div></div>
+      <div className="card"><span className="label">Median wait</span><div className="big">{wait == null ? '–' : duration(wait)}</div><div className="small muted">from stored to picked up</div></div>
+      <div className="card"><span className="label">Picked up by face</span><div className="big">{pickups ? `${pct('face')}%` : '–'}</div><div className="small muted">the rest by link or admin</div></div>
+    </div>
+    <div className="grid grid-2">
+      <section className="card"><h3 style={{ margin: 0 }}>Parcels per day</h3>
+        <DayBars from={hFrom} to={now} days={byDay(data.parcels_per_day, p => [p.parcels, 'var(--fire)'])}
+          label={`${parcels} parcels stored in the last ${hDays} days, at most ${Math.max(0, ...data.parcels_per_day.map(p => p.parcels))} in one day.`} /></section>
+      <section className="card"><div className="spread"><h3 style={{ margin: 0 }}>Pickup wait</h3><Legend items={METHODS.map(([, l, c]) => [l, c])} /></div>
+        <Chart from={hFrom} to={now} max={waitMax} unit=" h" label={`${waits.length} pickups, median wait ${wait == null ? 'none' : duration(wait)}, longest ${waits.length ? duration(Math.max(...waits)) : 'none'}.`}>
+          {(x, y) => data.pickup_wait.map((w, i) => <circle key={i} cx={x(Date.parse(w.ts))} cy={y(w.wait_minutes / 60)} r={4.5} opacity={.85} fill={METHODS.find(m => m[0] === w.method)?.[2] ?? 'var(--muted)'} />)}
+        </Chart></section>
+      <section className="card"><h3 style={{ margin: 0 }}>Pickup method</h3>
+        {pickups === 0 ? <p className="muted">No pickups yet.</p> : <>
+          <div className="hbar" style={{ height: 28, marginTop: 22, borderRadius: 9 }} aria-hidden="true">{METHODS.map(([m, , c]) => <i key={m} style={{ flex: pct(m), background: c }} />)}</div>
+          <div className="grid grid-3" style={{ marginTop: 18 }}>{METHODS.map(([m, l, c]) => (
+            <div key={m}><Legend items={[[l, c]]} /><div className="big" style={{ fontSize: '1.6rem', marginTop: 4 }}>{pct(m)}%</div>
+              <div className="small muted">{data.pickup_method.find(p => p.method === m)?.pickups ?? 0} pickups</div></div>))}</div>
+        </>}</section>
+      <section className="card"><h3 style={{ margin: 0 }}>Failed face attempts per day</h3>
+        <DayBars from={hFrom} to={now} days={byDay(data.failed_face, f => [f.failed, 'var(--danger)'])} label={`${failed} failed face attempts in the last ${hDays} days.`} /></section>
+      <section className="card span-all"><div className="spread"><h3 style={{ margin: 0 }}>Alerts by type</h3><Legend items={alertTypes.map(t => [alertLabel(t), ALERT_COLOUR[t] ?? 'var(--muted)'])} /></div>
+        <DayBars w={1000} from={hFrom} to={now} days={byDay(data.alerts_by_type, a => [a.alerts, ALERT_COLOUR[a.type] ?? 'var(--muted)'])}
+          label={alertTypes.length ? `Alerts in the last ${hDays} days: ${alertTypes.map(t => `${alertLabel(t)} ${sum(data.alerts_by_type.filter(a => a.type === t).map(a => a.alerts))}`).join(', ')}.` : `No alerts in the last ${hDays} days.`} /></section>
+    </div>
   </>
 }

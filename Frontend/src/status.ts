@@ -80,6 +80,57 @@ export const kg = (grams: number | null) => grams == null ? 'no reading' : `${(g
 /** Whole hours left until `t`, for "20 h left". */
 export const hoursLeft = (t: string, now = Date.now()) => Math.max(0, Math.floor((Date.parse(t) - now) / 36e5))
 
+// ---- dashboard charts ----
+/** Round an axis top up to 1, 2 or 5 × 10^n, so gridlines land on readable numbers. */
+export function niceMax(v: number): number {
+  if (!(v > 0)) return 1
+  const p = 10 ** Math.floor(Math.log10(v))
+  return ([1, 2, 5, 10].find(m => m * p >= v) ?? 10) * p
+}
+
+/** Axis tick: "14:30" for ranges up to a day, "3 Nov" beyond. */
+export const tickLabel = (t: number, spanMs: number) => {
+  const d = new Date(t)
+  return spanMs < 2 * 864e5 ?`${pad(d.getHours())}:${pad(d.getMinutes())}` : `${d.getDate()} ${d.toLocaleString('en', { month: 'short' })}`
+}
+
+/** 250 -> "4 h 10 m", 45 -> "45 m", 3000 -> "2 d 2 h". */
+export function duration(min: number): string {
+  const m = Math.round(min)
+  if (m < 60) return `${m} m`
+  if (m < 24 * 60) return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} m` : ''}`
+  const h = Math.floor(m / 60)
+  return `${Math.floor(h / 24)} d${h % 24 ? ` ${h % 24} h` : ''}`
+}
+
+export function median(xs: number[]): number | null {
+  if (!xs.length) return null
+  const s = [...xs].sort((a, b) => a - b), i = s.length >> 1
+  return s.length % 2 ? s[i] : (s[i - 1] + s[i]) / 2
+}
+
+/** One door's bucketed states -> merged runs across [from, to]. A bucket shows its worst `state`; the gap
+ *  after it keeps its `last` state until the next reading. null = no reading yet. */
+export function doorRuns(rows: { t: string; state: number; last: number }[], bucketMs: number, from: number, to: number) {
+  const runs: { state: number | null; from: number; to: number }[] = []
+  const add = (state: number | null, a: number, b: number) => {
+    a = Math.max(a, from); b = Math.min(b, to)
+    if (b <= a) return
+    const last = runs[runs.length - 1]
+    if (last && last.state === state && last.to >= a) last.to = b
+    else runs.push({ state, from: a, to: b })
+  }
+  let at = from, held: number | null = null
+  for (const r of rows) {
+    const t = Date.parse(r.t)
+    if (t > at) add(held, at, t)
+    add(r.state, t, t + bucketMs)
+    at = Math.max(at, t + bucketMs); held = r.last
+  }
+  add(held, at, to)
+  return runs
+}
+
 /** Notification links are absolute (FRONTEND_URL/pickup/...). Keep only the path so they open in-app. */
 export function appPath(link: string | null): string | null {
   if (!link) return null
