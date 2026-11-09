@@ -97,6 +97,7 @@ docker compose logs --tail 20 bridge
 curl https://$(sed -n 's/^DOMAIN=//p' .env)/api/health/mode   # {"mock":false,"demo":false}
 ```
 
+- Mosquitto reads `mosquitto/acl` only at startup. After the `enrol` → `enroll` rename, restart `mosquitto` together with the bridge (the `up -d --force-recreate` above does), and update the Pi in the same window, otherwise `enroll/cmd` is dropped silently.
 - The bridge publishes the retained `locker/gateway/waiting` list when it starts, so the Pi's log shows `waiting owners: [...]` right away.
 - From now on, run `git pull && docker compose --profile cloud --profile real up -d --build` to update, instead of the `--profile cloud` command in setup.md.
 - Back to mock mode: add `MOCK_MODE=1` to `.env`, run `docker compose --profile real stop bridge`, then run `docker compose --profile cloud up -d --force-recreate api`. The broker can keep running.

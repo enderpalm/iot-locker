@@ -8,7 +8,7 @@
   "schemaVersion": 39,
   "version": 1,
   "editable": false,
-  "refresh": "5s",
+  "refresh": "30s",
   "time": {
     "from": "now-24h",
     "to": "now"
@@ -81,7 +81,7 @@
             "uid": "vault-pg"
           },
           "refId": "A",
-          "rawSql": "SELECT ts AS time, 'compartment ' || compartment AS metric, grams FROM telemetry_weight WHERE $__timeFilter(ts) ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(ts, $__interval), 'compartment ' || compartment AS metric, avg(grams) AS grams FROM telemetry_weight WHERE $__timeFilter(ts) GROUP BY 1, 2 ORDER BY 1",
           "format": "time_series",
           "editorMode": "code",
           "rawQuery": true
@@ -195,7 +195,7 @@
             "uid": "vault-pg"
           },
           "refId": "A",
-          "rawSql": "SELECT ts AS time, lux FROM telemetry_env WHERE $__timeFilter(ts) AND lux IS NOT NULL ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(ts, $__interval), avg(lux) AS lux FROM telemetry_env WHERE $__timeFilter(ts) AND lux IS NOT NULL GROUP BY 1 ORDER BY 1",
           "format": "time_series",
           "editorMode": "code",
           "rawQuery": true
@@ -206,7 +206,7 @@
             "uid": "vault-pg"
           },
           "refId": "B",
-          "rawSql": "SELECT ts AS time, present::int AS present FROM telemetry_env WHERE $__timeFilter(ts) AND present IS NOT NULL ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(ts, $__interval), max(present::int) AS present FROM telemetry_env WHERE $__timeFilter(ts) AND present IS NOT NULL GROUP BY 1 ORDER BY 1",
           "format": "time_series",
           "editorMode": "code",
           "rawQuery": true

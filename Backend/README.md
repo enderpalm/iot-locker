@@ -174,6 +174,8 @@ Grafana has its own profile, `dashboard`, so a routine `--profile cloud` update 
 3. `docker compose --profile cloud --profile dashboard up -d grafana caddy`
 4. Open `https://<DOMAIN>/grafana/` and log in as `admin` with `GRAFANA_ADMIN_PASSWORD`. The dashboard is "Anti-Fanum Tax Vault" in the folder "Vault".
 
+Grafana refuses to start without `GRAFANA_ADMIN_PASSWORD`. If it was ever started without one, the password is already stored in `grafanadata`: reset it once with `docker compose exec grafana grafana cli admin reset-admin-password <new>`.
+
 The real locker doesn't exist yet, so fill the panels with demo data. Use it only on a demo database, before the real locker is connected. Re-running tops up the demo rows (another copy of the sensor rows each time); it doesn't reset the sensor history.
 
 `docker compose exec -T db psql -U vault -d vault < grafana/demo-data.sql`
