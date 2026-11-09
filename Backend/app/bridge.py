@@ -93,6 +93,9 @@ ACK_TIMEOUT_S = 5
 
 # ---- helpers ---------------------------------------------------------------
 async def _flow(job: Job, result: str, **extra):
+    if job.method == "face" and result == "error":   # never touch the order's pickup page; the gateway gets the answer
+        return await bus.publish("locker/gateway/feedback", {"attempt_id": job.attempt_id, "result": "denied",
+                                                              "compartment": job.compartment or None})
     await bus.publish("locker/event/flow", {"flow": job.kind, "order_id": job.order_id,
                                              "session_id": job.session_id, "compartment": job.compartment,
                                              "result": result, **extra})
@@ -397,9 +400,7 @@ async def on_face(_topic, m):
         return
     o = await db.fetchrow("SELECT id, user_id, compartment FROM orders WHERE user_id = $1 AND status = 'stored' "
                           "ORDER BY stored_at LIMIT 1", m["best_user_id"])
-    if await _inside_unlock("pickup", o, m["attempt_id"], method="face", attempt_id=m["attempt_id"]):
-        await bus.publish("locker/gateway/feedback", {"attempt_id": m["attempt_id"], "result": "denied",
-                                                      "compartment": None})
+    await _inside_unlock("pickup", o, m["attempt_id"], method="face", attempt_id=m["attempt_id"])   # refusals answer via _flow
 
 
 async def on_enroll_progress(_topic, m):

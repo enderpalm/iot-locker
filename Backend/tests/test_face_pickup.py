@@ -54,6 +54,7 @@ def test_match_without_stored_parcel_is_denied(rig):
     asyncio.run(on_face("locker/gateway/face", OK))
     assert not rig.topics("locker/node/cmd")
     assert rig.topics("locker/gateway/feedback") == [{"attempt_id": AID, "result": "denied", "compartment": None}]
+    assert not rig.topics("locker/event/flow")
 
 
 def test_match_while_user_busy_is_denied(rig):
@@ -61,7 +62,8 @@ def test_match_while_user_busy_is_denied(rig):
     bridge.S.jobs[2] = Job("pickup", 9, 2, "c2_in", "r", user_id=7)
     asyncio.run(on_face("locker/gateway/face", OK))
     assert not rig.topics("locker/node/cmd")
-    assert rig.topics("locker/gateway/feedback")[0]["result"] == "denied"
+    assert [f["result"] for f in rig.topics("locker/gateway/feedback")] == ["denied"]
+    assert not rig.topics("locker/event/flow")
 
 
 def test_interlock_refusal_sends_no_node_command_and_denies(rig):
@@ -70,7 +72,8 @@ def test_interlock_refusal_sends_no_node_command_and_denies(rig):
     asyncio.run(on_face("locker/gateway/face", OK))
     assert not rig.topics("locker/node/cmd") and not bridge.S.jobs
     assert rig.topics("locker/alert/interlock_fault")
-    assert rig.topics("locker/gateway/feedback")[0]["result"] == "denied"
+    assert [f["result"] for f in rig.topics("locker/gateway/feedback")] == ["denied"]
+    assert not rig.topics("locker/event/flow")
 
 
 def test_no_match_or_bad_payload_only_logs(rig):
@@ -86,3 +89,22 @@ def test_ack_of_face_job_sends_unlocked_feedback(rig):
     assert rig.topics("locker/gateway/feedback") == [{"attempt_id": AID, "result": "unlocked", "compartment": 1}]
     upd = [a for s, a in rig.sql if s.startswith("UPDATE face_attempts")]
     assert upd == [(uuid.UUID(AID), 42)]
+
+
+def test_node_refusal_of_face_job_is_denied_without_flow(rig):
+    bridge.S.jobs[1] = Job("pickup", 42, 1, "c1_in", AID, user_id=7, method="face", attempt_id=AID)
+    asyncio.run(on_ack("locker/node/ack", {"request_id": AID, "door": "c1_in", "state": "locked", "ok": False}))
+    assert rig.topics("locker/gateway/feedback") == [{"attempt_id": AID, "result": "denied", "compartment": 1}]
+    assert not rig.topics("locker/event/flow")
+
+
+def test_ack_watchdog_of_face_job_is_denied_without_flow(rig, monkeypatch):
+    monkeypatch.setattr(bridge, "ACK_TIMEOUT_S", 0)
+    rig.row = {"id": 42, "user_id": 7, "compartment": 1}
+
+    async def go():
+        await on_face("locker/gateway/face", OK)
+        await asyncio.sleep(0.05)
+    asyncio.run(go())
+    assert [f["result"] for f in rig.topics("locker/gateway/feedback")] == ["denied"]
+    assert not rig.topics("locker/event/flow") and not bridge.S.jobs
