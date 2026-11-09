@@ -1,0 +1,16 @@
+apiVersion: 1
+datasources:
+  - name: vault
+    uid: vault-pg
+    type: postgres
+    access: proxy
+    url: db:5432
+    database: vault
+    user: grafana_ro
+    isDefault: true
+    secureJsonData:
+      password: $GRAFANA_DB_PASSWORD
+    jsonData:
+      sslmode: disable
+      timescaledb: true
+      postgresVersion: 1600

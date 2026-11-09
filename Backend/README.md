@@ -163,6 +163,19 @@ Real mode needs Linux, because the MQTT library doesn't run on Windows' default 
 
 To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` block at the end of `app/main.py`, and `MOCK_MODE` from `.env`.
 
+## Dashboard
+
+Grafana shows live and historical sensor data (load cells, doors, presence, alerts, pickups). It reads only views and time series through the read-only database role `grafana_ro`, so it never sees names.
+
+1. Set `GRAFANA_ADMIN_PASSWORD` and `GRAFANA_DB_PASSWORD` in `.env`.
+2. Give the database role its password, once: `docker compose exec db psql -U vault -d vault -c "ALTER ROLE grafana_ro LOGIN PASSWORD '<GRAFANA_DB_PASSWORD>'"`
+3. `docker compose --profile cloud up -d grafana`
+4. Open `https://<DOMAIN>/grafana/` and log in as `admin` with `GRAFANA_ADMIN_PASSWORD`. The dashboard is "Anti-Fanum Tax Vault" in the folder "Vault".
+
+The real locker doesn't exist yet, so fill the panels with demo data (safe to re-run, use it only before the real locker is connected):
+
+`docker compose exec -T db psql -U vault -d vault < grafana/demo-data.sql`
+
 ## To be done
 
 **Missing features**
@@ -171,7 +184,7 @@ To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` bl
 - [ ] Pi-camera enrollment: the API, bridge and mock are done (`gateway/enroll/cmd capture`). The real gateway doesn't handle `capture` yet, and the bridge doesn't refuse while the camera is busy with a pickup.
 - [ ] Health: Device status changes aren't pushed on `/api/events/admin` yet, so the health page has to re-fetch.
 - [ ] Discord channel posts have no queue: a burst past Discord's rate limit loses messages after 3 tries. A stopped bridge is noticed by the API's minute job, so the alert can take up to 90 s.
-- [ ] Grafana dashboards for the sensor history.
+- [x] Grafana dashboard for live and historical sensor data, with demo data (see Dashboard). It needs checking against the real locker's data.
 - [ ] The face model and camera on the Pi (see the `Gateway` branch). The gateway's MQTT and enrollment plumbing works, but `embed()` is a stub.
 
 **Deployment**
