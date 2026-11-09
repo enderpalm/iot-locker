@@ -17,6 +17,10 @@ Python program for the Raspberry Pi at the locker. It's an MQTT client that conn
 - Two files: `gateway.py` (MQTT, face matching, enrollment) and `hardware.py` (PIR, light sensor, LED, camera loop). The face model goes in `embed()` (base64 image → embedding or `None`), the camera loop in `hardware.py` calls `Gateway.attempt(frame)`, and the liveness service format goes in `check_liveness()`.
 - Hardware settings (pins, I2C address, `CAMERA`) are empty by default, and an empty one turns that part off with one log line. Import hardware libraries inside the `open_*()` functions only, so tests and non-Pi machines work.
 - Pi setup lives in `SETUP.md` and `setup.sh` (keep `setup.sh` safe to re-run); `tools.sh` has the test helpers.
+- MQTT uses a persistent session (`clean_session=False`, client ID `gateway`), so commands queued while the Pi is offline, such as face deletes, arrive on reconnect.
+  - Never run a second client with that ID: it would take over the session and its queued commands.
+  - A delete always wins over an enrollment fetch still in flight (`deleted_at` in `enroll_fetch`). Keep that check when touching enrollment.
+- `gateway/feedback` from the bridge is `unlocked` or `denied`. It's sent only for attempts where the face passed but the bridge refused or unlocked. It's only logged until the LED patterns exist.
 - `MATCH_THRESHOLD`, `PAUSE_S`, `PIR_HOLD_S` and `LUX_DARK` are tuning knobs for the real hardware and model. Keep them configurable.
 
 ## Style
