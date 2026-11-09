@@ -324,25 +324,12 @@ dialog.sheet[open] { animation: pop .3s var(--spring); }
 .jiggle { animation: jiggle 1.2s ease-in-out infinite; transform-origin: 50% 40%; }
 @keyframes jiggle { 20% { transform: rotate(-10deg) } 40% { transform: rotate(8deg) } 60% { transform: rotate(-4deg) } }
 
-/* The toss scene: plate flies over the shoulder, then the boom goes off behind. */
-.scene { position: relative; width: 100%; max-width: 560px; margin: 0 auto; aspect-ratio: 1 / .9; }
-.scene .boom { position: absolute; left: 0; top: 2%; width: 78%; }
-.scene .broc { position: absolute; right: 2%; bottom: 0; width: 52%; height: auto; }
-.toss .scene:not(.tossed) .broc { right: 24%; }
-.toss .scene .broc { transition: right .45s var(--spring); }
-.scene .flying-plate { position: absolute; width: 24%; right: 34%; top: 50%; animation: toss .75s cubic-bezier(.3, .1, .4, 1) both; pointer-events: none; }
-@keyframes toss {
-  0% { transform: translate(0, 0) rotate(0); opacity: 1; }
-  55% { transform: translate(-70%, -150%) rotate(-200deg); opacity: 1; }
-  100% { transform: translate(-160%, -40%) rotate(-330deg) scale(.3); opacity: 0; }
-}
 .boom { overflow: visible; }
 .boom g { transform-box: fill-box; transform-origin: center; }
 .boom-play .b-smoke { animation: b-in .9s var(--spring) var(--d0, 0s) both, drift 6s ease-in-out calc(var(--d0, 0s) + .9s) infinite; }
 .boom-play .b-fire { animation: b-in .6s var(--spring) var(--d0, 0s) both, flicker 2.4s ease-in-out calc(var(--d0, 0s) + .6s) infinite; }
 .boom-play .b-core { animation: b-in .5s var(--spring) var(--d0, 0s) both, flicker 1.7s ease-in-out calc(var(--d0, 0s) + .5s) infinite reverse; }
 .boom-play .b-bits { animation: bits .9s ease-out var(--d0, 0s) both; }
-.scene .boom { --d0: .45s; }
 @keyframes b-in { 0% { transform: scale(0); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
 @keyframes flicker { 50% { transform: scale(1.04) rotate(2deg); } }
 @keyframes drift { 50% { transform: translateY(-6px) scale(1.02); } }
@@ -415,18 +402,219 @@ dialog.sheet[open] { animation: pop .3s var(--spring); }
 .broc .aura { transform-box: fill-box; transform-origin: center; animation: aura 2.8s ease-in-out infinite; }
 @keyframes aura { 50% { transform: scale(1.06); opacity: .75; } }
 
-/* Interactive toss (landing + /broc) */
-.toss { display: grid; justify-items: center; gap: 8px; }
-.toss .scene { cursor: pointer; }
-.toss-big .scene { max-width: 640px; }
-.toss-btn { min-width: 220px; }
 .broc-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; max-width: 360px; margin: 24px auto 0; }
-/* Phone: the scene's top band only holds the boom after a toss, so Broc fills more of it. */
-@media (max-width: 600px) {
-  .toss-big .scene { aspect-ratio: 1 / 1; }
-  .toss-big .scene .broc { width: 70%; }
-  .toss-big .scene:not(.tossed) .broc { right: 15%; }
+
+/* ===== The toss (art.tsx TossPlay; landing plain, /broc in the room) =====
+   One clock: every part runs for --toss from the same start (a new round remounts .toss-clock),
+   its keyframes in percent of the beat. Timings follow the 43-frame reference GIF (2.87 s). */
+.toss { --toss: 2.9s; display: grid; justify-items: center; gap: 8px; }
+.toss-stage { position: relative; width: 100%; max-width: 560px; }
+.toss-room .toss-stage { max-width: 680px; border-radius: 22px; overflow: hidden; background: #1C1815; }
+.toss-clock { position: relative; }
+.toss-scene { position: relative; aspect-ratio: 1 / .82; cursor: pointer; }
+.toss-boom { position: absolute; left: 0; top: 0; width: 78%; transform-origin: 55% 58%; opacity: 0; }
+.toss-room .toss-boom { left: -10%; top: -8%; width: 86%; }
+.toss-broc { position: absolute; left: 44%; bottom: 0; width: 52%; height: auto; }
+.toss-room .toss-broc { left: 34%; bottom: 2%; width: 50%; }
+.toss-btn { min-width: 220px; }
+
+.toss .go :is(.t-arm-l, .t-arm-r, .t-plate, .t-lean, .t-m-calm, .t-m-grin, .t-brows, .t-flash, .t-impact, .toss-scene, .toss-boom, .t-after, .t-ring, .t-blast2, .t-glow, .t-spill > g, .t-debris > g) {
+  animation-duration: var(--toss); animation-fill-mode: both; animation-timing-function: ease-in-out;
 }
+/* before the first plate: hands on knees, no tray */
+.toss .t-arm-l { transform: rotate(8deg); } .toss .t-arm-r { transform: rotate(-8deg); }
+.toss :is(.t-plate, .t-spill > g, .t-m-grin, .t-flash, .t-impact, .t-after, .t-glow) { opacity: 0; }
+
+.toss .go .t-arm-l { animation-name: t-arm-l; }
+@keyframes t-arm-l {
+  0% { transform: rotate(8deg); }
+  17%, 54% { transform: rotate(38deg); }                                                     /* holding the tray (f1-5) */
+  60% { transform: rotate(50deg); animation-timing-function: cubic-bezier(.6, 0, .25, 1); }  /* wind-up (f6) */
+  69% { transform: rotate(142deg); }                                                         /* flipped over the shoulder (f7-8) */
+  78% { transform: rotate(128deg); }
+  100% { transform: rotate(14deg); }                                                         /* settled (f13+) */
+}
+.toss .go .t-arm-r { animation-name: t-arm-r; }
+@keyframes t-arm-r { 0% { transform: rotate(-8deg); } 17%, 54% { transform: rotate(-38deg); } 60% { transform: rotate(-46deg); } 69% { transform: rotate(-30deg); } 84% { transform: rotate(-24deg); } 100% { transform: rotate(-10deg); } }
+.toss .go .t-plate { animation-name: t-plate; }
+@keyframes t-plate {
+  0% { transform: translate(0, 80px); opacity: 0; }
+  7% { opacity: 1; }
+  17%, 54% { transform: translate(0, 0); opacity: 1; }
+  60% { transform: translate(-4px, -8px) rotate(-6deg); animation-timing-function: cubic-bezier(.5, 0, .4, 1); }
+  65% { transform: translate(-62px, -38px) rotate(-80deg); }
+  70% { transform: translate(-95px, -112px) rotate(-170deg) scale(.75); opacity: 1; }
+  76%, 100% { transform: translate(-135px, -170px) rotate(-270deg) scale(.4); opacity: 0; }
+}
+/* the tray's florets hide at release; their stand-ins in .t-spill fly off from the same spot */
+.toss .go .t-greens { animation: t-release var(--toss) both; }
+@keyframes t-release { 0%, 65.5% { opacity: 1; } 66%, 100% { opacity: 0; } }
+.t-spill > g, .t-debris > g { transform-box: fill-box; transform-origin: center; }
+.toss .go .t-spill > g { animation-name: t-spill; }
+@keyframes t-spill {
+  0%, 65.5% { transform: translate(0, 0) rotate(0); opacity: 0; }
+  66% { opacity: 1; animation-timing-function: cubic-bezier(.2, .6, .4, 1); }
+  74% { transform: translate(var(--mx), var(--my)) rotate(calc(var(--r) * .5)); animation-timing-function: cubic-bezier(.55, 0, .9, .5); }
+  84% { transform: translate(var(--x), var(--y)) rotate(var(--r)); opacity: var(--o); }
+  88% { transform: translate(var(--x), calc(var(--y) - var(--b))) rotate(var(--r)); }
+  92%, 100% { transform: translate(var(--x), var(--y)) rotate(var(--r)); opacity: var(--o); }
+}
+.t-lean { transform-origin: 100px 206px; }
+.toss .go .t-lean { animation-name: t-lean; }
+@keyframes t-lean { 0%, 54% { transform: rotate(0); } 60% { transform: rotate(1.5deg); } 69% { transform: rotate(-4deg); } 80% { transform: rotate(1.5deg); } 100% { transform: rotate(0); } }
+/* face: the lidded side-glance never changes; the mouth grins through the throw */
+.toss .go .t-m-calm { animation-name: t-calm; } .toss .go .t-m-grin { animation-name: t-grin; }
+@keyframes t-calm { 0%, 56% { opacity: 1; } 57.5%, 81% { opacity: 0; } 83%, 100% { opacity: 1; } }
+@keyframes t-grin { 0%, 56% { opacity: 0; } 57.5%, 81% { opacity: 1; } 83%, 100% { opacity: 0; } }
+/* eyebrow shrug: up-down-up right before the wind-up, still raised through the flip; then every few seconds */
+.toss .go .t-brows { animation-name: t-brows; }
+@keyframes t-brows {
+  0%, 42% { transform: translateY(0); }
+  45.5% { transform: translateY(-9px); } 49% { transform: translateY(-1px); } 53% { transform: translateY(-10px); }
+  60% { transform: translateY(-8px); } 72% { transform: translateY(-6px); }
+  84%, 100% { transform: translateY(0); }
+}
+.toss .go .t-brow-loop, .broc-secret .t-brow-loop { animation: t-brow-loop 3.4s ease-in-out var(--toss, 0s) infinite; }
+@keyframes t-brow-loop { 0%, 64% { transform: translateY(0); } 70% { transform: translateY(-8px); } 76% { transform: translateY(-1px); } 82% { transform: translateY(-8px); } 90%, 100% { transform: translateY(0); } }
+
+/* impact (f9): white pop, an inverted frame with speed lines, a long white-out; the camera shakes */
+.t-flash { position: absolute; inset: 0; z-index: 7; pointer-events: none; background: radial-gradient(circle at 34% 38%, #fff 0, #FFF8E6 50%, #FFEFC9 100%); }
+.toss .go .t-flash { animation-name: t-flash; }
+@keyframes t-flash { 0%, 69.5% { opacity: 0; } 70% { opacity: 1; } 70.6%, 73.4% { opacity: 0; } 73.8% { opacity: 1; } 79% { opacity: .9; } 92%, 100% { opacity: 0; } }
+.t-impact { position: absolute; inset: -30%; z-index: 7; pointer-events: none;
+  background: repeating-conic-gradient(from 3deg at 50% 50%, rgba(0, 0, 0, .9) 0 1.6deg, transparent 1.6deg 7deg);
+  -webkit-mask-image: radial-gradient(circle, transparent 18%, #000 42%); mask-image: radial-gradient(circle, transparent 18%, #000 42%); }
+.toss .go .t-impact { animation-name: t-impact; }
+@keyframes t-impact { 0%, 70.5% { opacity: 0; } 70.6%, 73.4% { opacity: 1; } 73.5%, 100% { opacity: 0; } }
+.toss .go .toss-scene { animation-name: t-shake; }
+@keyframes t-shake {
+  0%, 69.5% { transform: none; filter: none; }
+  70.5% { filter: brightness(3); }
+  70.6% { transform: scale(1.12) translate(-10px, 5px) rotate(-1.5deg); filter: grayscale(1) contrast(6) invert(1); }
+  73.4% { transform: scale(1.1) translate(9px, -6px) rotate(1deg); filter: grayscale(1) contrast(6) invert(1); }
+  73.6% { filter: brightness(2.6) saturate(1.6); }
+  75.5% { transform: scale(1.06) translate(-8px, 4px); }
+  78% { transform: scale(1.03) translate(5px, -3px); filter: brightness(1.5) saturate(1.3); }
+  81% { transform: scale(1.01) translate(-2px, 1px); }
+  88%, 100% { transform: none; filter: none; }
+}
+/* landing: no room behind, so no inverted frame or speed lines (they spill onto the page): a round
+   white burst that fades to nothing before the scene's edges, and the same shake without the filters */
+.toss-plain .t-flash { background: radial-gradient(closest-side at 40% 45%, #fff 0, rgba(255, 248, 230, .9) 50%, rgba(255, 248, 230, 0) 100%); }
+.toss-plain .go .t-flash { animation-name: t-flash-plain; }
+@keyframes t-flash-plain { 0%, 69.5% { opacity: 0; } 70.5% { opacity: 1; } 78% { opacity: .85; } 90%, 100% { opacity: 0; } }
+.toss-plain .go .toss-scene { animation-name: t-shake-plain; }
+@keyframes t-shake-plain {
+  0%, 69.5% { transform: none; } 70.6% { transform: scale(1.08) translate(-8px, 4px) rotate(-1deg); } 73.4% { transform: scale(1.06) translate(7px, -5px) rotate(.8deg); }
+  75.5% { transform: scale(1.04) translate(-6px, 3px); } 78% { transform: scale(1.02) translate(4px, -2px); } 81% { transform: scale(1.01) translate(-2px, 1px); } 88%, 100% { transform: none; }
+}
+
+/* the blast: shockwave, fireball, a second blast, broccoli debris, embers (f10-12); it burns (f13+), then fades */
+.toss .go .toss-boom { animation-name: t-bloom; }
+@keyframes t-bloom { 0%, 70% { transform: scale(0); opacity: 0; } 77% { transform: scale(1.14); opacity: 1; } 86%, 100% { transform: scale(1); opacity: 1; } }
+.t-boom { display: block; width: 100%; overflow: visible; }
+.t-boom > g, .t-ring { transform-box: fill-box; transform-origin: center; }
+.t-ring { opacity: 0; }
+.toss .go .t-ring { animation-name: t-ring; animation-timing-function: ease-out; }
+@keyframes t-ring { 0%, 70% { transform: scale(.2); opacity: 0; } 71% { opacity: 1; } 84%, 100% { transform: scale(2.6); opacity: 0; } }
+.toss .go .t-blast2 { animation-name: t-blast2; }
+@keyframes t-blast2 { 0%, 76% { transform: scale(0); } 82% { transform: scale(1.15); } 88%, 100% { transform: scale(1); } }
+.toss .go .t-debris > g { animation-name: t-debris; animation-timing-function: cubic-bezier(.15, .7, .35, 1); }
+@keyframes t-debris { 0%, 70.5% { transform: translate(0, 0) rotate(0) scale(.4); opacity: 0; } 71.5% { opacity: 1; } 88% { transform: translate(var(--x), var(--y)) rotate(var(--r)) scale(1); opacity: 1; } 100% { transform: translate(var(--x), calc(var(--y) + 30px)) rotate(calc(var(--r) * 1.3)) scale(1); opacity: 0; } }
+.t-smoke { animation: drift 6s ease-in-out infinite; }
+.t-fire { animation: flicker 2.2s ease-in-out infinite; }
+.t-core { animation: flicker 1.5s ease-in-out infinite reverse; }
+.t-column { animation: t-column 5s ease-in-out infinite; }
+@keyframes t-column { 50% { transform: translateY(-10px) scaleX(1.05); } }
+.t-sparks circle { animation: t-ember 2.2s ease-in infinite; }
+.t-sparks circle:nth-child(2n) { animation-delay: -.7s; } .t-sparks circle:nth-child(3n) { animation-delay: -1.5s; }
+@keyframes t-ember { 0% { transform: translateY(0); opacity: 0; } 20% { opacity: 1; } 100% { transform: translateY(-50px); opacity: 0; } }
+.toss .go .t-after { animation-name: t-after; }
+@keyframes t-after { 0%, 72% { opacity: 0; } 88%, 100% { opacity: 1; } }
+/* 1.2 s after he settles, the fire, its glow, his aura and the broccoli fade away */
+.toss .go .t-fade { animation: t-fade 1s ease-in calc(var(--toss) + 1.2s) both; }
+@keyframes t-fade { to { opacity: 0; } }
+
+/* ---- /broc: the stream room ---- */
+.t-room { position: absolute; inset: 0; width: 100%; height: 100%; filter: blur(.8px); }
+.t-fan, .t-sprite, .t-hp { transform-box: fill-box; transform-origin: center; }
+.t-scroll { animation: t-scroll 5s linear infinite; }
+@keyframes t-scroll { to { transform: translateY(-60px); } }
+.t-sprite { animation: t-sprite 1.1s cubic-bezier(.3, 0, .5, 1) infinite; transform-origin: 50% 100%; }
+@keyframes t-sprite { 0%, 100% { transform: translate(0, 0); } 45% { transform: translate(14px, -22px); } 90% { transform: translate(28px, 0); } }
+.t-hp { animation: t-hp 3s steps(6) infinite; transform-origin: 0 50%; }
+@keyframes t-hp { 50% { transform: scaleX(.35); } }
+.t-dot { animation: dim 2.6s ease-in-out infinite; }
+.t-led { animation: t-led 6s linear infinite; }
+@keyframes t-led { 0%, 100% { fill: #E8834F; } 25% { fill: #F0BE55; } 50% { fill: #62B043; } 75% { fill: #3E95D1; } }
+.t-led-line { animation: t-led-line 6s linear infinite; }
+@keyframes t-led-line { 0%, 100% { stroke: #E8834F; } 25% { stroke: #F0BE55; } 50% { stroke: #62B043; } 75% { stroke: #3E95D1; } }
+.t-fan { animation: t-spin 1.1s linear infinite; }
+@keyframes t-spin { to { transform: rotate(360deg); } }
+.t-neon { filter: drop-shadow(0 0 6px #E8834F); animation: t-neon 4s steps(1) infinite; }
+@keyframes t-neon { 0%, 18%, 22%, 60%, 100% { opacity: 1; } 20%, 61% { opacity: .35; } }
+/* the fire lights the room; a soft vignette with an even warm tone (no half-lit face); webcam grain */
+.t-glow-wrap { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+.t-glow { position: absolute; inset: 0; mix-blend-mode: screen; background: radial-gradient(60% 70% at 26% 40%, rgba(255, 140, 60, .45), transparent 70%); }
+.toss .go .t-glow { animation-name: t-after; }
+.t-glow::after { content: ''; position: absolute; inset: 0; background: inherit; animation: t-flick 1.3s ease-in-out infinite; }
+@keyframes t-flick { 50% { opacity: .4; } }
+.t-vig { position: absolute; inset: 0; z-index: 5; pointer-events: none;
+  background: radial-gradient(70% 70% at 58% 55%, rgba(255, 160, 80, .12), transparent 70%), radial-gradient(120% 95% at 50% 50%, transparent 55%, rgba(0, 0, 0, .55)); }
+.t-grain { position: absolute; inset: -20%; z-index: 6; pointer-events: none; opacity: .12; animation: t-grain .5s steps(3) infinite;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+@keyframes t-grain { 33% { transform: translate(-3%, 2%); } 66% { transform: translate(2%, -3%); } }
+.t-live { display: flex; position: absolute; z-index: 8; top: 12px; left: 12px; gap: 6px; font: 900 .74rem var(--font-display); letter-spacing: .06em; color: #fff; }
+.t-live .tag { display: inline-flex; align-items: center; gap: 6px; background: #D64A3B; border-radius: 6px; padding: 3px 8px; }
+.t-live .tag i { width: 7px; height: 7px; border-radius: 50%; background: #fff; animation: dim 1.4s ease-in-out infinite; }
+.t-live .count { background: rgba(0, 0, 0, .5); border-radius: 6px; padding: 3px 8px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.t-chat { display: flex; flex-direction: column; justify-content: flex-end; position: absolute; z-index: 8; top: 10px; right: 12px; width: 34%; height: 24%; overflow: hidden;
+  margin: 0; padding: 0; list-style: none; gap: 2px; text-align: left; font: 800 .72rem/1.3 var(--font-body); color: rgba(255, 255, 255, .88); text-shadow: 0 1px 2px #000;
+  -webkit-mask-image: linear-gradient(transparent, #000 35%); mask-image: linear-gradient(transparent, #000 35%); }
+.t-chat li { animation: t-msg .3s ease-out both; }
+@keyframes t-msg { from { transform: translateY(8px); opacity: 0; } }
+@media (max-width: 480px) { .t-chat { display: none; } }
+
+/* /broc: the boom whites out and shakes the whole page */
+.broc-quake #root { animation: t-quake .7s cubic-bezier(.36, .07, .19, .97) both; }
+@keyframes t-quake {
+  0% { transform: translate(0, 0); } 8% { transform: translate(-14px, 6px) rotate(-.6deg); } 16% { transform: translate(12px, -8px) rotate(.5deg); }
+  26% { transform: translate(-10px, 5px) rotate(-.3deg); } 38% { transform: translate(7px, -4px); } 52% { transform: translate(-4px, 2px); }
+  68% { transform: translate(2px, -1px); } 100% { transform: translate(0, 0); }
+}
+.broc-quake::after { content: ''; position: fixed; inset: 0; z-index: 50; pointer-events: none; background: #FFF8E6; animation: t-pageflash .9s ease-out both; }
+@keyframes t-pageflash { 0% { opacity: 0; } 8% { opacity: 1; } 30% { opacity: .9; } 100% { opacity: 0; } }
+
+/* /broc's secret (1 throw in 20): the signal tears, the page is blown apart, a giant Broc arrives */
+.broc-glitch #root { animation: t-tear .5s steps(1, end) both; filter: invert(1) contrast(2.2) saturate(3); }
+@keyframes t-tear {
+  0% { clip-path: inset(0); transform: none; } 12% { clip-path: inset(18% 0 52% 0); transform: translate(-28px, 0) skewX(8deg); }
+  24% { clip-path: inset(62% 0 8% 0); transform: translate(34px, 0); } 36% { clip-path: inset(4% 0 82% 0); transform: translate(-14px, 4px) skewX(-12deg); }
+  48% { clip-path: inset(40% 0 28% 0); transform: translate(22px, -6px); } 60% { clip-path: inset(0); transform: translate(-40px, 0) scale(1.04); }
+  72% { clip-path: inset(70% 0 0 0); transform: translate(10px, 0); } 84% { clip-path: inset(10% 0 10% 0); transform: translate(-6px, 0) skewX(20deg); } 100% { clip-path: inset(0); transform: none; }
+}
+.t-blown { transition: transform .8s cubic-bezier(.15, .8, .3, 1), opacity .8s; }
+.broc-secret { position: fixed; inset: 0; z-index: 60; overflow: hidden; display: grid; place-items: center; background: #120E0B; animation: t-s-in .15s steps(2) both; }
+.broc-secret.shaking { animation: t-s-in .15s steps(2) both, t-s-shake .18s linear infinite; }
+.broc-secret.out { animation: t-s-out .6s ease-in both; }
+@keyframes t-s-in { from { opacity: 0; } }
+@keyframes t-s-out { to { opacity: 0; transform: scale(1.3); filter: brightness(4); } }
+@keyframes t-s-shake { 25% { transform: translate(-6px, 4px); } 50% { transform: translate(5px, -5px); } 75% { transform: translate(-4px, -3px); } }
+.broc-secret .rays { position: absolute; width: 220vmax; height: 220vmax; left: 50%; top: 50%; margin: -110vmax 0 0 -110vmax;
+  background: repeating-conic-gradient(var(--fire) 0 9deg, var(--fire-deep) 9deg 18deg); animation: t-spin 5s linear infinite;
+  -webkit-mask-image: radial-gradient(circle, #000 10%, transparent 45%); mask-image: radial-gradient(circle, #000 10%, transparent 45%); }
+.broc-secret .giant { position: relative; width: min(74vw, 56vh); margin-bottom: 14vh; animation: t-slam .55s cubic-bezier(.2, 1.6, .4, 1) .1s both, t-wob 1.2s ease-in-out .7s infinite; }
+.broc-secret .giant .broc { position: static; width: 100%; height: auto; } /* not the scene's absolute placement */
+@keyframes t-slam { 0% { transform: scale(7) rotate(-25deg); opacity: 0; filter: brightness(4); } 60% { opacity: 1; } 100% { transform: none; filter: none; } }
+@keyframes t-wob { 50% { transform: rotate(-3deg) scale(1.03); } }
+.broc-secret h2 { position: absolute; left: 0; right: 0; bottom: 6vh; margin: 0; text-align: center; color: #fff; font: 900 clamp(2.6rem, 11vw, 7.5rem)/.9 var(--font-display); letter-spacing: -.03em;
+  text-shadow: 0 .08em 0 var(--fire-deep), 0 .16em 0 #1D1B20; animation: t-slam .45s cubic-bezier(.2, 1.6, .4, 1) .55s both, t-jitter .12s steps(2) 1s infinite; }
+.broc-secret h2 small { display: block; font-size: .32em; letter-spacing: .3em; color: var(--ember); text-shadow: none; margin-bottom: .3em; }
+@keyframes t-jitter { 50% { transform: translate(2px, -2px) rotate(-.5deg); } }
+.broc-secret .rain { position: absolute; top: -12vh; width: var(--s); animation: t-fall var(--d) linear var(--w) infinite; }
+@keyframes t-fall { to { transform: translateY(125vh) rotate(var(--r)); } }
+.broc-secret .whiteout { position: absolute; inset: 0; background: #fff; animation: t-whiteout .5s ease-out both; pointer-events: none; }
+@keyframes t-whiteout { from { opacity: 1; } to { opacity: 0; } }
 
 /* Health: one card per part of the system, a row per sensor */
 .sensor-list { list-style: none; margin: 14px 0 0; padding: 0; }
@@ -487,7 +675,7 @@ dialog.sheet[open] { animation: pop .3s var(--spring); }
 @media (prefers-reduced-motion: reduce) {
   .broc *, .peek-broc { animation: none !important; }
   *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .15s !important; transition-timing-function: ease !important; }
-  .scene .flying-plate { display: none; }
+  .toss .t-fade { animation: none !important; } /* the boom just appears and stays */
 }
 
 /* Admin dashboard: plain inline SVG charts */

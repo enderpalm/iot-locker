@@ -156,7 +156,7 @@ export function BrocCorner() {
       <p className="label" style={{ color: 'var(--fire-text)' }}>You found Broc's corner</p>
       <h1>Give Broc a plate.</h1>
       <p className="muted" style={{ fontSize: '1.15rem' }}>He will not look back.</p>
-      <TossPlay big onToss={tossed} first="Hand Broc a plate" again="Another plate" />
+      <TossPlay room onToss={tossed} first="Hand Broc a plate" again="Another plate" />
       <div className="broc-stats" aria-live="polite">
         <div className="stat"><span className="label">Plates tossed</span><b>{plates}</b></div>
         <div className="stat"><span className="label">Aura</span><b>+{(plates * 1000).toLocaleString()}</b></div>
