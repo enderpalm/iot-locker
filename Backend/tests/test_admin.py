@@ -1,6 +1,20 @@
 from datetime import UTC, datetime, timedelta
 
-from app.routes.admin import can_manage, can_set_role, health_status
+import pytest
+
+from app.auth import ApiError
+from app.routes.admin import can_manage, can_set_role, health_status, parse_range
+
+
+def test_dashboard_range():
+    span, bucket, hist = parse_range("6h")
+    assert (span, bucket, hist) == (timedelta(hours=6), timedelta(minutes=5), timedelta(days=7))
+    assert parse_range("30d")[2] == timedelta(days=30)
+    for r in ("24h", "7d", "30d"):
+        assert parse_range(r)[0] / parse_range(r)[1] <= 200   # never thousands of points
+    with pytest.raises(ApiError) as e:
+        parse_range("1y")
+    assert e.value.code == "bad_range"
 
 
 def test_who_can_manage_whom():

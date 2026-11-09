@@ -103,6 +103,59 @@ async def overview(_a: Admin):
     }
 
 
+# Dashboard range -> (window, time bucket). 7 d and 30 d read the weight_1min continuous aggregate.
+RANGES = {"6h": (timedelta(hours=6), timedelta(minutes=5)), "24h": (timedelta(hours=24), timedelta(minutes=15)),
+          "7d": (timedelta(days=7), timedelta(hours=1)), "30d": (timedelta(days=30), timedelta(hours=4))}
+
+
+def parse_range(r: str) -> tuple[timedelta, timedelta, timedelta]:
+    """-> (window, bucket, history window). History panels show at least 7 days, as Grafana's timeFrom did."""
+    if r not in RANGES:
+        raise ApiError(400, "bad_range", "range must be one of " + ", ".join(RANGES))
+    span, bucket = RANGES[r]
+    return span, bucket, max(span, timedelta(days=7))
+
+
+@router.get("/admin/dashboard")
+async def dashboard(_a: Admin, range: str = "24h"):
+    """The Grafana panels (grafana/dashboards/vault.json) as one JSON object, raw telemetry bucketed."""
+    span, b, hist = parse_range(range)
+    weight = ("SELECT time_bucket($2::interval, ts) AS t, compartment, avg(grams) AS grams FROM telemetry_weight "
+              "WHERE ts > now() - $1::interval GROUP BY 1, 2 ORDER BY 1") if span <= timedelta(days=1) else \
+             ("SELECT time_bucket($2::interval, bucket) AS t, compartment, avg(avg_g) AS grams FROM weight_1min "
+              "WHERE bucket > now() - $1::interval GROUP BY 1, 2 ORDER BY 1")
+    q = db.fetch
+    return {
+        "range": range, "since": datetime.now(UTC) - span, "history_since": datetime.now(UTC) - hist,
+        "bucket_s": int(b.total_seconds()),
+        "compartments": await q("SELECT * FROM v_locker_now ORDER BY compartment"),
+        "env_now": await db.fetchrow(
+            "SELECT (SELECT lux FROM telemetry_env WHERE lux IS NOT NULL ORDER BY ts DESC LIMIT 1) AS lux, "
+            "(SELECT present FROM telemetry_env WHERE present IS NOT NULL ORDER BY ts DESC LIMIT 1) AS present, "
+            "(SELECT max(ts) FROM telemetry_env WHERE present) AS last_present_at"),
+        "weight": await q(weight, span, b),
+        # Worst state per bucket (0 open, 1 closed, 2 locked), so a short opening still shows, and the last
+        # state, which holds until the next reading (as in Grafana's state timeline).
+        "doors": await q("SELECT time_bucket($2::interval, ts) AS t, door, min(s) AS state, last(s, ts) AS last "
+                         "FROM (SELECT ts, door, CASE WHEN NOT closed THEN 0 WHEN locked THEN 2 ELSE 1 END AS s "
+                         "FROM telemetry_doors WHERE ts > now() - $1::interval) d GROUP BY 1, 2 ORDER BY 1", span, b),
+        "env": await q("SELECT time_bucket($2::interval, ts) AS t, avg(lux) AS lux, bool_or(present) AS present "
+                       "FROM telemetry_env WHERE ts > now() - $1::interval GROUP BY 1 ORDER BY 1", span, b),
+        "alerts": await q("SELECT * FROM alerts ORDER BY created_at DESC LIMIT 10"),
+        "parcels_per_day": await q("SELECT day, parcels FROM v_parcels_per_day WHERE day > now() - $1::interval ORDER BY 1",
+                                   hist),
+        # ponytail: one point per pickup, capped at 1000; aggregate per day if a locker ever does more
+        "pickup_wait": await q("SELECT ts, method, wait_minutes FROM v_pickup_wait WHERE ts > now() - $1::interval "
+                               "ORDER BY 1 DESC LIMIT 1000", hist),
+        "pickup_method": await q("SELECT method, sum(pickups)::int AS pickups FROM v_pickup_method "
+                                 "WHERE day > now() - $1::interval GROUP BY 1 ORDER BY 1", hist),
+        "failed_face": await q("SELECT day, failed FROM v_failed_face_attempts WHERE day > now() - $1::interval ORDER BY 1",
+                               hist),
+        "alerts_by_type": await q("SELECT day, type, alerts FROM v_alerts_by_type WHERE day > now() - $1::interval "
+                                  "ORDER BY 1", hist),
+    }
+
+
 @router.get("/admin/orders")
 async def list_orders(_a: Admin, status: str | None = None, user_id: int | None = None,
                       older_than_h: float | None = None, limit: int = 100):

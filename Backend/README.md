@@ -189,6 +189,7 @@ The real locker doesn't exist yet, so fill the panels with demo data. Use it onl
 - [ ] Health: Device status changes aren't pushed on `/api/events/admin` yet, so the health page has to re-fetch.
 - [ ] Discord channel posts have no queue: a burst past Discord's rate limit loses messages after 3 tries. A stopped bridge is noticed by the API's minute job, so the alert can take up to 90 s.
 - [x] Grafana dashboard for live and historical sensor data, with demo data (see Dashboard). It needs checking against the real locker's data.
+- [x] `GET /api/admin/dashboard?range=6h|24h|7d|30d` gives the same panels to the website's own dashboard page. Grafana is kept as a backup.
 - [ ] The face model and camera on the Pi (see the `Gateway` branch). The gateway's MQTT and enrollment plumbing works, but `embed()` is a stub.
 
 **Deployment**

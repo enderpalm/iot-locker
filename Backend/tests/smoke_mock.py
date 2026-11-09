@@ -108,6 +108,11 @@ assert c.get("/admin/overview", headers=alice).status_code == 403
 ov = c.get("/admin/overview", headers=admin).json()
 assert ov["counts"]["overdue"] == 1 and len(ov["compartments"]) == 2, ov
 assert [o["id"] for o in c.get("/admin/overdue", headers=admin).json()["items"]] == [7]
+for rng in ("6h", "24h", "7d", "30d"):
+    d = c.get(f"/admin/dashboard?range={rng}", headers=admin).json()
+    assert len(d["compartments"]) == 2 and "weight" in d and "pickup_method" in d, d
+assert c.get("/admin/dashboard?range=1y", headers=admin).json()["error"]["code"] == "bad_range"
+assert c.get("/admin/dashboard", headers=alice).status_code == 403
 users = {u["id"]: u for u in c.get("/admin/users", headers=admin).json()["items"]}
 assert users[6]["waiting_parcels"] == 1 and users[6]["overdue_count"] == 1, users[6]
 
