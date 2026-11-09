@@ -187,6 +187,16 @@ assert len(after) == n_users and all(u["status"] == "active" and u["warning_coun
 o5 = c.post("/orders", json={"delivery_app": "Grab"}, headers=alice).json()
 assert drop(o5["code"])[-1][0] == "stored"   # the fake scales were emptied too
 
+# face pickup: the mock gateway recognises the owner of the oldest stored parcel
+assert c.post("/mock/scenario", json={"name": "pickup_face_ok"}).json() == {"face_attempt": "pass"}
+for _ in range(120):   # 30 s
+    if c.get(f"/orders/{o5['id']}", headers=alice).json()["status"] == "collected":
+        break
+    time.sleep(0.25)
+else:
+    raise AssertionError("face pickup did not finish")
+assert c.get(f"/orders/{o5['id']}", headers=alice).json()["collected_method"] == "face"
+
 # courier lockout: last, because it locks this IP
 codes = [f"{i:03d}" for i in range(1000) if f"{i:03d}" not in (o3["code"], o4.json()["code"], o5["code"])][:3]
 key = secrets.token_hex(8)

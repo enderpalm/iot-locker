@@ -53,7 +53,7 @@ The mock adds a few extra endpoints under `/api/mock/`. You can try them from th
 
 Scenarios:
 - **Drop-off:** `drop_ok` (the default), `drop_door_not_opened`, `drop_no_weight`, `locker_full`, `interlock_refused`
-- **Pickup:** `pickup_ok`, `pickup_parcel_left`, `pickup_face_fail_x3`
+- **Pickup:** `pickup_ok`, `pickup_parcel_left`, `pickup_face_ok`, `pickup_liveness_fail`, `pickup_face_fail_x3`
 - **Alerts:** `forced_door`, `door_left_open`, `tilt`
 - **Devices:** `device_down:node` (also `gateway`, `camera`, `liveness_service`, `bridge`), `devices_up`
 - **Face enrollment:** `enroll_phone_failed`, `enroll_pi_failed` (Pi camera, from the admin page), `enroll_pi_ok` to reset
@@ -167,7 +167,7 @@ To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` bl
 
 **Missing features**
 - [x] Admin endpoints (`app/routes/admin.py`): overview, orders and overdue, takeout, users (role, warning, timeout, delete), Pi-camera face capture, alerts, invites, health, and `/api/events/admin`.
-- [ ] Face pickup in the bridge. It currently logs gateway face results but never unlocks on a match. The mock scenarios `pickup_face_ok` and `pickup_liveness_fail` return 501 until this is built.
+- [x] Face pickup in the bridge: a match with liveness pass unlocks the user's oldest stored parcel (mock scenarios `pickup_face_ok`, `pickup_liveness_fail`).
 - [ ] Pi-camera enrollment: the API, bridge and mock are done (`gateway/enroll/cmd capture`). The real gateway doesn't handle `capture` yet, and the bridge doesn't refuse while the camera is busy with a pickup.
 - [ ] Health: Device status changes aren't pushed on `/api/events/admin` yet, so the health page has to re-fetch.
 - [ ] Discord channel posts have no queue: a burst past Discord's rate limit loses messages after 3 tries. A stopped bridge is noticed by the API's minute job, so the alert can take up to 90 s.

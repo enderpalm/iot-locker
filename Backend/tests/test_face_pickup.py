@@ -1,0 +1,88 @@
+"""Face pickup handlers with a fake db and bus (no server, no pytest-asyncio)."""
+import asyncio
+import uuid
+
+import pytest
+
+from app import bridge
+from app.bridge import Job, State, on_ack, on_face
+
+DOORS = ("c1_out", "c1_in", "c2_out", "c2_in")
+AID = str(uuid.uuid4())
+OK = {"attempt_id": AID, "attempt": 1, "compared": 1, "best_user_id": 7, "score": 0.8, "match": True,
+      "liveness": {"result": "pass", "score": 0.9, "latency_ms": 600}, "final": True}
+
+
+@pytest.fixture
+def rig(monkeypatch):
+    r = type("Rig", (), {})()
+    r.pub, r.sql, r.row = [], [], None
+    monkeypatch.setattr(bridge, "S", State(tel={"weight_g": {}, "doors": {d: True for d in DOORS}},
+                                           locks={d: "locked" for d in DOORS}))
+
+    async def publish(topic, payload, **_):
+        r.pub.append((topic, payload))
+
+    async def execute(sql, *a):
+        r.sql.append((sql, a))
+
+    async def fetchrow(sql, *a):
+        r.sql.append((sql, a))
+        return r.row
+    monkeypatch.setattr(bridge.bus, "publish", publish)
+    monkeypatch.setattr(bridge.db, "execute", execute)
+    monkeypatch.setattr(bridge.db, "fetchrow", fetchrow)
+
+    r.topics = lambda t: [p for tp, p in r.pub if tp == t]
+    return r
+
+
+def test_match_unlocks_oldest_stored_inside_door(rig):
+    rig.row = {"id": 42, "user_id": 7, "compartment": 1}
+
+    async def go():   # the ack watchdog task is created on the running loop, so keep it in the same run
+        await on_face("locker/gateway/face", OK)
+    asyncio.run(go())
+    cmd = rig.topics("locker/node/cmd")[0]
+    assert cmd["door"] == "c1_in" and cmd["request_id"] == AID
+    assert bridge.S.jobs[1].method == "face"
+    sel = [s for s in rig.sql if "FROM orders" in s[0]][0]
+    assert "ORDER BY stored_at" in sel[0] and "status = 'stored'" in sel[0] and sel[1] == (7,)
+
+
+def test_match_without_stored_parcel_is_denied(rig):
+    asyncio.run(on_face("locker/gateway/face", OK))
+    assert not rig.topics("locker/node/cmd")
+    assert rig.topics("locker/gateway/feedback") == [{"attempt_id": AID, "result": "denied", "compartment": None}]
+
+
+def test_match_while_user_busy_is_denied(rig):
+    rig.row = {"id": 42, "user_id": 7, "compartment": 1}
+    bridge.S.jobs[2] = Job("pickup", 9, 2, "c2_in", "r", user_id=7)
+    asyncio.run(on_face("locker/gateway/face", OK))
+    assert not rig.topics("locker/node/cmd")
+    assert rig.topics("locker/gateway/feedback")[0]["result"] == "denied"
+
+
+def test_interlock_refusal_sends_no_node_command_and_denies(rig):
+    rig.row = {"id": 42, "user_id": 7, "compartment": 1}
+    bridge.S.locks["c1_out"] = "unlocked"
+    asyncio.run(on_face("locker/gateway/face", OK))
+    assert not rig.topics("locker/node/cmd") and not bridge.S.jobs
+    assert rig.topics("locker/alert/interlock_fault")
+    assert rig.topics("locker/gateway/feedback")[0]["result"] == "denied"
+
+
+def test_no_match_or_bad_payload_only_logs(rig):
+    asyncio.run(on_face("locker/gateway/face", {"attempt_id": AID, "match": False, "best_user_id": None}))
+    assert [s for s, _ in rig.sql if s.startswith("INSERT INTO face_attempts")] and len(rig.sql) == 1
+    assert rig.pub == []
+
+
+def test_ack_of_face_job_sends_unlocked_feedback(rig):
+    job = Job("pickup", 42, 1, "c1_in", AID, user_id=7, method="face", attempt_id=AID)
+    bridge.S.jobs[1] = job
+    asyncio.run(on_ack("locker/node/ack", {"request_id": AID, "door": "c1_in", "state": "unlocked", "ok": True}))
+    assert rig.topics("locker/gateway/feedback") == [{"attempt_id": AID, "result": "unlocked", "compartment": 1}]
+    upd = [a for s, a in rig.sql if s.startswith("UPDATE face_attempts")]
+    assert upd == [(uuid.UUID(AID), 42)]

@@ -1,10 +1,10 @@
 """The bridge: owns compartment state and is the only publisher of hardware commands.
 Run it as `python -m app.bridge`. Mock mode runs it in-process via `attach()`.
 
-Flows covered: courier drop, pickup by link, admin takeout, face.delete passthrough, telemetry writer.
+Flows covered: courier drop, pickup by link, pickup by face (match + liveness pass), admin takeout, face.delete passthrough, telemetry writer.
 Phone enrollment: enroll.start with a url -> gateway/enroll/cmd fetch, gateway/enroll/progress -> event/enroll.
 Pi-camera enrollment: enroll.start without a url -> gateway/enroll/cmd capture.
-ponytail: face pickup (gateway/face) is only logged, add the unlock path when the gateway exists."""
+"""
 import asyncio
 import logging
 import time
@@ -31,6 +31,12 @@ def interlock_ok(tel: dict | None, locks: dict, door: str) -> bool:
     c = int(door[1])
     other = f"c{c}_in" if door.endswith("_out") else f"c{c}_out"
     return bool(_doors_closed(tel, c)) and locks.get(other) == "locked"
+
+
+def face_unlock_ok(m: dict) -> bool:
+    """A face unlocks only with a match, a passed liveness check and a known user."""
+    return (m.get("match") is True and (m.get("liveness") or {}).get("result") == "pass"
+            and isinstance(m.get("best_user_id"), int))
 
 
 def pick_compartment(comps: dict[int, dict], tel: dict | None) -> int | None:
@@ -64,6 +70,8 @@ class Job:
     door: str
     request_id: str
     user_id: int | None = None
+    method: str = "link"             # face | link
+    attempt_id: str | None = None    # face attempt that started this job
     session_id: str | None = None
     unlocked: bool = False
     opened: bool = False
@@ -139,6 +147,24 @@ async def _unlock(job: Job) -> bool:
     return True
 
 
+async def _inside_unlock(kind: str, o, request_id: str, *, method: str = "link",
+                         attempt_id: str | None = None, admin_id=None) -> str | None:
+    """Start an inside-door unlock for the stored order `o` (None = not stored). Returns the refusal reason, or None."""
+    job = Job(kind, o["id"] if o else 0, o["compartment"] if o else 0, "", request_id,
+              user_id=o["user_id"] if o else None, method=method, attempt_id=attempt_id)
+    if not o:
+        await _flow(job, "error", reason="order_not_stored")
+        return "order_not_stored"
+    # One inside door at a time per person, and never a compartment that is already busy.
+    if o["compartment"] in S.jobs or any(j.user_id == o["user_id"] and j.kind != "drop"
+                                         for j in S.jobs.values()):
+        await _flow(job, "error", reason="busy")
+        return "busy"
+    job.door = f"c{o['compartment']}_in"
+    job.session_id = str(admin_id) if kind == "takeout" else None
+    return None if await _unlock(job) else "interlock"
+
+
 # ---- web/request -----------------------------------------------------------
 async def on_request(_topic, m):
     t = m.get("type")
@@ -159,18 +185,8 @@ async def on_request(_topic, m):
         cond = "o.overdue_at IS NOT NULL" if t == "admin.takeout" else "true"
         o = await db.fetchrow(f"SELECT id, user_id, compartment FROM orders o WHERE id = $1 "
                               f"AND status = 'stored' AND {cond}", m["order_id"])
-        kind = "takeout" if t == "admin.takeout" else "pickup"
-        job = Job(kind, m["order_id"], o["compartment"] if o else 0, "", m["request_id"],
-                  user_id=o["user_id"] if o else None)
-        if not o:
-            return await _flow(job, "error", reason="order_not_stored")
-        # One inside door at a time per person, and never a compartment that is already busy.
-        if o["compartment"] in S.jobs or any(j.user_id == o["user_id"] and j.kind != "drop"
-                                             for j in S.jobs.values()):
-            return await _flow(job, "error", reason="busy")
-        job.door = f"c{o['compartment']}_in"
-        job.session_id = str(m.get("admin_id")) if kind == "takeout" else None
-        await _unlock(job)
+        await _inside_unlock("takeout" if t == "admin.takeout" else "pickup", o, m["request_id"],
+                             admin_id=m.get("admin_id"))
 
     elif t == "admin.wipe":   # the API already emptied the tables; drop what only the bridge remembers
         S.jobs.clear()
@@ -223,6 +239,11 @@ async def on_ack(_topic, m):
         else:
             await _set_comp(job.compartment, "open_inside", job.order_id)
             await _flow(job, "unlocked")
+            if job.method == "face":
+                await bus.publish("locker/gateway/feedback", {"attempt_id": job.attempt_id, "result": "unlocked",
+                                                              "compartment": job.compartment})
+                await db.execute("UPDATE face_attempts SET order_id = $2 WHERE attempt_id = $1",
+                                 uuid.UUID(job.attempt_id), job.order_id)
     elif m["state"] == "locked" and job.unlocked and not job.opened:
         # Node relocked by itself: the door was never opened within ttl_s.
         S.jobs.pop(job.compartment)
@@ -315,7 +336,7 @@ async def _stored(job: Job, grams: float):
 
 
 async def _collected(job: Job):
-    status, method = ("removed_by_admin", "admin") if job.kind == "takeout" else ("collected", "link")
+    status, method = ("removed_by_admin", "admin") if job.kind == "takeout" else ("collected", job.method)
     o = await db.fetchrow("UPDATE orders SET status = $2, collected_at = now(), collected_method = $3, "
                           "removed_by = $4 WHERE id = $1 AND status = 'stored' "
                           "RETURNING user_id, extract(epoch FROM collected_at - stored_at) AS secs",
@@ -372,6 +393,13 @@ async def on_face(_topic, m):
                      "liveness_result, liveness_score, latency_ms) VALUES (now(),$1,$2,$3,$4,$5,$6,$7,$8)",
                      uuid.UUID(m["attempt_id"]), m.get("attempt", 1), m.get("compared", 0), m.get("score"),
                      bool(m.get("match")), lv.get("result", "skipped"), lv.get("score"), lv.get("latency_ms"))
+    if not face_unlock_ok(m):
+        return
+    o = await db.fetchrow("SELECT id, user_id, compartment FROM orders WHERE user_id = $1 AND status = 'stored' "
+                          "ORDER BY stored_at LIMIT 1", m["best_user_id"])
+    if await _inside_unlock("pickup", o, m["attempt_id"], method="face", attempt_id=m["attempt_id"]):
+        await bus.publish("locker/gateway/feedback", {"attempt_id": m["attempt_id"], "result": "denied",
+                                                      "compartment": None})
 
 
 async def on_enroll_progress(_topic, m):

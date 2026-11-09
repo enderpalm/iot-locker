@@ -48,3 +48,14 @@ def test_interlock_needs_both_doors_closed_and_other_latch_locked():
 def test_interlock_fail_secure_without_telemetry_or_lock_state():
     assert not interlock_ok(None, LOCKED, "c1_in")                           # bridge just restarted
     assert not interlock_ok(tel(), {}, "c1_in")                              # latch state unknown
+
+
+def test_face_unlock_needs_match_liveness_pass_and_a_user():
+    from app.bridge import face_unlock_ok
+    ok = {"match": True, "liveness": {"result": "pass"}, "best_user_id": 7}
+    assert face_unlock_ok(ok)
+    assert not face_unlock_ok({**ok, "match": False})
+    assert not face_unlock_ok({**ok, "liveness": {"result": "fail"}})
+    assert not face_unlock_ok({**ok, "liveness": {"result": "unavailable"}})
+    assert not face_unlock_ok({**ok, "best_user_id": None})
+    assert not face_unlock_ok({"match": True, "best_user_id": 7})            # liveness missing

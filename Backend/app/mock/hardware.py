@@ -20,7 +20,6 @@ FLOWS = {"drop_ok", "drop_door_not_opened", "drop_no_weight", "locker_full", "in
 ALERTS = {"forced_door": ("forced_door", "c1_out"), "door_left_open": ("door_left_open", "c1_in"),
           "tilt": ("tamper", None)}
 DEVICES = ("node", "gateway", "camera", "liveness_service", "bridge")
-NOT_BUILT = {"pickup_face_ok", "pickup_liveness_fail"}
 
 
 def delay():
@@ -122,7 +121,7 @@ async def telemetry():
 
 def scenario_names() -> list[str]:
     return sorted((FLOWS | set(ALERTS) | {"pickup_face_fail_x3", "enroll_phone_failed", "enroll_pi_failed",
-                                          "enroll_pi_ok", "devices_up"} | {f"device_down:{d}" for d in DEVICES}))
+                                          "enroll_pi_ok", "devices_up", "pickup_face_ok", "pickup_liveness_fail"} | {f"device_down:{d}" for d in DEVICES}))
 
 
 async def on_compartment(_topic, m):
@@ -132,8 +131,6 @@ async def on_compartment(_topic, m):
 
 async def set_scenario(name: str):
     global SCENARIO, tilt
-    if name in NOT_BUILT:
-        raise ApiError(501, "not_built", f"'{name}' needs the face pickup/enroll path in the bridge, not built yet.")
     if name in FLOWS:
         SCENARIO = name
         if name == "locker_full":
@@ -156,6 +153,16 @@ async def set_scenario(name: str):
         await bus.publish("locker/alert/face_failures", {"type": "face_failures", "door": None,
                                                          "detail": "3 failed attempts, use the link"})
         return {"face_attempts": 3}
+    if name in ("pickup_face_ok", "pickup_liveness_fail"):
+        o = await db.fetchrow("SELECT user_id FROM orders WHERE status = 'stored' ORDER BY stored_at LIMIT 1")
+        if not o:
+            raise ApiError(409, "nothing_waiting", "Store a parcel first, then try face pickup.")
+        ok = name == "pickup_face_ok"
+        await bus.publish("locker/gateway/face", {
+            "attempt_id": str(uuid.uuid4()), "attempt": 1, "compared": 1, "best_user_id": o["user_id"],
+            "score": 0.82, "match": True, "final": True,
+            "liveness": {"result": "pass" if ok else "fail", "score": 0.91 if ok else 0.2, "latency_ms": 640}})
+        return {"face_attempt": "pass" if ok else "fail"}
     if name in ("enroll_phone_failed", "enroll_pi_failed", "enroll_pi_ok"):
         SCENARIO = name
         return {"scenario": name}
