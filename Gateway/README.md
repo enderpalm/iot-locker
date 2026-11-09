@@ -1,36 +1,37 @@
 # Anti-Fanum Tax Vault: Pi gateway
 
-This program runs on the Raspberry Pi at the locker. It does the face recognition and nothing else:
+This program runs on the Raspberry Pi at the locker. It does the face recognition and runs the sensors that go with it:
 
 - It connects **out** to the MQTT broker in the cloud (TLS, port 8883). Nothing ever connects in to the Pi.
 - It keeps the list of people who have a parcel waiting, which the backend sends on `locker/gateway/waiting`.
 - **Face pickup:** it detects and embeds the face, then compares it **only** with the people who have a parcel waiting. If there's a match, it sends that one frame to the cloud liveness service, then publishes the result on `locker/gateway/face`. The backend's bridge decides whether to unlock.
-- **Phone enrolment:** when it gets `locker/gateway/enrol/cmd` `fetch`, it downloads the photos once from the API's one-time link and keeps only the face embeddings (`embeddings.json`, never the photos). It answers on `locker/gateway/enrol/progress`.
-- **Face delete:** `enrol/cmd` `delete` removes that person's embeddings.
+- **Phone enrollment:** when it gets `locker/gateway/enroll/cmd` `fetch`, it downloads the photos once from the API's one-time link and keeps only the face embeddings (`embeddings.json`, never the photos). It answers on `locker/gateway/enroll/progress`.
+- **Face delete:** `enroll/cmd` `delete` removes that person's embeddings.
+- **Sensors** (`hardware.py`): the PIR presence sensor, the light sensor and the face LED. It publishes `locker/gateway/presence` and `locker/gateway/light`, and wakes the camera only when someone is there and a parcel is waiting.
 
 The full topic and payload list is in the project's `docs/mqtt-topics.md`.
 
 ## Run it
 
-**Full setup with the cloud broker (install, `.env`, run on boot, and a test for every topic): `mqtt.md` in the `Backend` branch.** The short version:
-
-You need [uv](https://docs.astral.sh/uv/) on the Pi.
+**Full Pi setup (install, `.env`, run on boot, the hardware, and a test for every topic): [SETUP.md](SETUP.md).** The broker side is `mqtt.md` in the `Backend` branch. The short version, on the Pi:
 
 ```sh
-cp .env.example .env      # fill in MQTT_HOST and MQTT_PASSWORD (the broker's "gateway" user)
-uv run --env-file .env python gateway.py
+bash setup.sh             # installs everything, asks for MQTT_HOST and MQTT_PASSWORD, starts the vault-gateway service
+journalctl -u vault-gateway -f
 ```
+
+Without the service (for example on a laptop), with [uv](https://docs.astral.sh/uv/): `cp .env.example .env`, fill it in, then `uv run --env-file .env python gateway.py`.
 
 It reconnects by itself if the broker or network drops. When it disconnects, the broker publishes `locker/gateway/status {"online": false}`, so the admin health page shows the gateway as down.
 
-To test the MQTT and enrolment plumbing before the face model exists, set `FAKE_EMBED=1`. Every photo then "contains" the same fake face.
+To test the MQTT and enrollment plumbing before the face model exists, set `FAKE_EMBED=1`. Every photo then "contains" the same fake face.
 
 It needs Linux, because the MQTT library doesn't run on Windows' default event loop. On Windows, test it in Docker or WSL.
 
 ## Tests
 
 ```sh
-uv run pytest      # the matching rule: only waiting owners, best score wins, threshold
+uv run pytest      # the matching rule (only waiting owners, best score wins, threshold), camera wake and LED rules
 ```
 
 ## Settings (`.env`)
@@ -42,13 +43,23 @@ uv run pytest      # the matching rule: only waiting owners, best score wins, th
 | `MQTT_CAFILE` | Only for a self-signed broker certificate |
 | `LIVENESS_URL` | The cloud liveness service. If it's empty or unreachable, liveness counts as `unavailable` and the unlock is refused. |
 | `MATCH_THRESHOLD` | Minimum similarity that counts as a match (0.6 for now). Tune it with the real model. |
+| `FAKE_EMBED` | `1` = every photo has the same fake face, to test the plumbing without a face model |
+| `PIR_PIN` | PIR sensor, BCM GPIO number. Empty = no PIR, so the camera never wakes. |
+| `PIR_HOLD_S` | Seconds a person still counts as present after the PIR goes low (5) |
+| `LIGHT_I2C_ADDR` | BH1750 light sensor address, usually `0x23`. Empty = no light sensor, `gateway/light` isn't sent. |
+| `LIGHT_EVERY_S` | How often `gateway/light` is sent (5 s) |
+| `LUX_DARK` | Below this lux the face LED turns on while the camera is awake (50). Tune it at the locker. |
+| `LED_PIN`, `LED_LEVEL` | Face LED (BCM GPIO number, through the MOSFET) and its PWM brightness 0 to 1 (1.0). Empty pin = no LED. |
+| `CAMERA` | `picamera2` (Pi Camera Module) or `usb` (webcam). Empty = no camera. |
+
+Pins and the I2C address aren't decided yet, so they're empty by default. Each empty part is skipped with one log line. The hardware code is `hardware.py`; see [SETUP.md](SETUP.md) section 6.
 
 ## To be done
 
 - [ ] **Face model:** fill in `embed()` in `gateway.py`. It takes one base64 image and returns the embedding of the face in it, or `None` if there's no face.
-- [ ] **Camera and PIR loop:** wake the camera when PIR sees someone and parcels are waiting, publish `gateway/presence` and `gateway/light`, and call `Gateway.attempt(frame)` for each frame with a face in it.
+- [ ] **Camera and PIR loop** (`hardware.py`): written, but not tried on real hardware. It needs the pin numbers and the light sensor's address in `.env`, a check that frame capture works with the real camera, and a cheap face detector before `attempt()` (each frame goes to `embed()` for now).
 - [ ] **Liveness service:** choose one and match its request and response format in `check_liveness()`. It currently assumes `POST {image}` returns `{live, score}`.
 - [ ] **LED feedback** on `gateway/feedback`. It's only logged for now.
-- [ ] **Enrolment with the Pi camera** (`enrol/cmd` `capture`). It currently answers `failed: not_built`.
+- [ ] **Enrollment with the Pi camera** (`enroll/cmd` `capture`). It currently answers `failed: not_built`.
 - [ ] **Real health checks:** the status message reports camera and liveness as configured, not actually probed.
-- [x] **Run on boot:** the systemd service in `mqtt.md` (Backend branch), step 3.3.
+- [x] **Run on boot:** the `vault-gateway` systemd service, installed by `setup.sh`.

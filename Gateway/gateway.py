@@ -1,10 +1,11 @@
 """Pi gateway: the locker's face-recognition client. It only talks MQTT (TLS, to the broker next to the
-backend in the cloud), plus two outgoing HTTPS calls: downloading enrolment photos from the API, and
+backend in the cloud), plus two outgoing HTTPS calls: downloading enrollment photos from the API, and
 sending one already-matched frame to the liveness service. Nothing connects in to the Pi.
 
 Topics (docs/mqtt-topics.md):
-  publishes  locker/gateway/status (retained, last will), face, enrol/progress, locker/alert/face_failures
-  subscribes locker/gateway/waiting (retained), feedback, enrol/cmd
+  publishes  locker/gateway/status (retained, last will), face, enroll/progress, locker/alert/face_failures
+             (presence and light come from hardware.py)
+  subscribes locker/gateway/waiting (retained), feedback, enroll/cmd
 Run: uv run --env-file .env python gateway.py"""
 import asyncio
 import json
@@ -100,9 +101,9 @@ class Gateway:
     def save(self):
         EMBEDDINGS_FILE.write_text(json.dumps(self.known))
 
-    async def pub(self, topic: str, payload: dict, retain=False):
+    async def pub(self, topic: str, payload: dict, retain=False, qos=1):
         payload.setdefault("ts", datetime.now(UTC).isoformat())
-        await self.client.publish(topic, json.dumps(payload), qos=1, retain=retain)
+        await self.client.publish(topic, json.dumps(payload), qos=qos, retain=retain)
 
     # -- incoming --
     async def on_message(self, topic: str, m: dict):
@@ -111,20 +112,20 @@ class Gateway:
             log.info("waiting owners: %s", sorted(self.waiting))   # empty = camera can sleep
         elif topic == f"{T}/feedback":
             log.info("feedback: %s", m.get("result"))   # ponytail: drive the LED pattern here
-        elif topic == f"{T}/enrol/cmd":
+        elif topic == f"{T}/enroll/cmd":
             if m.get("cmd") == "fetch":
-                asyncio.create_task(self.enrol_fetch(m))   # don't block the message loop on HTTP
+                asyncio.create_task(self.enroll_fetch(m))   # don't block the message loop on HTTP
             elif m.get("cmd") == "delete":
                 self.known.pop(m["user_id"], None)
                 self.save()
-            elif m.get("cmd") == "capture":   # ponytail: Pi-camera enrolment not built yet
+            elif m.get("cmd") == "capture":   # ponytail: Pi-camera enrollment not built yet
                 await self.progress(m, "failed", reason="not_built")
 
     async def progress(self, m: dict, state: str, stored=None, reason=None):
-        await self.pub(f"{T}/enrol/progress", {"request_id": m["request_id"], "user_id": m["user_id"],
+        await self.pub(f"{T}/enroll/progress", {"request_id": m["request_id"], "user_id": m["user_id"],
                                                "state": state, "stored": stored, "reason": reason})
 
-    async def enrol_fetch(self, m: dict):
+    async def enroll_fetch(self, m: dict):
         """Download the photos once, keep only embeddings, never the photos."""
         try:
             async with httpx.AsyncClient(timeout=20) as h:
@@ -139,8 +140,8 @@ class Gateway:
         self.save()
         await self.progress(m, "done", stored=len(embs))
 
-    # -- face pickup: call this from the camera loop when PIR sees someone and a face is in frame --
-    async def attempt(self, frame_b64: str):
+    # -- face pickup: hardware.sense_loop() calls this per frame; True means the session is over --
+    async def attempt(self, frame_b64: str) -> bool | None:
         if not self.waiting or time.monotonic() < self.paused_until:
             return
         emb = embed(frame_b64)
@@ -163,6 +164,7 @@ class Gateway:
             self.paused_until = time.monotonic() + PAUSE_S
         if final:
             self.attempt_no = 0
+        return final
 
     # -- connection --
     async def run(self):
@@ -173,7 +175,7 @@ class Gateway:
                 async with aiomqtt.Client(MQTT_HOST, MQTT_PORT, identifier="gateway", username=MQTT_USER,
                                           password=MQTT_PASSWORD or None, will=will, tls_context=tls) as c:
                     self.client = c
-                    for t in ("waiting", "feedback", "enrol/cmd"):
+                    for t in ("waiting", "feedback", "enroll/cmd"):
                         await c.subscribe(f"{T}/{t}", qos=1)
                     # ponytail: camera/liveness health are reported as configured, not probed
                     await self.pub(f"{T}/status", {"online": True, "fw": "0.1.0",
@@ -192,6 +194,12 @@ class Gateway:
                 await asyncio.sleep(3)
 
 
+async def main():
+    from hardware import sense_loop
+    gw = Gateway()
+    await asyncio.gather(gw.run(), sense_loop(gw))
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    asyncio.run(Gateway().run())
+    asyncio.run(main())
