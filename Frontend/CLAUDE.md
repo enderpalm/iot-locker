@@ -6,6 +6,8 @@ React 18 + Vite + TypeScript, deployed to Vercel as static files. It started fro
 - `npm ci`, then `npm run dev` → http://localhost:5173. `/api` is proxied to the backend on `http://localhost:9000` (start it in mock mode first; see the Backend branch).
 - `npm test`: Node's built-in runner on `src/status.test.ts`. No test framework.
 - `npm run build`: `tsc` + `vite build`. It must stay clean.
+- Deploy: `npx vercel --prod`. `VITE_API_URL` (the backend's `https://<DOMAIN>`) is baked in at build time, so a changed backend address needs a redeploy.
+- Admin overview links to Grafana at `${API}/grafana/`, served by the backend's Caddy. There is no `/admin/dashboard` route.
 
 ## Rules
 - `src/api.ts` is the only file that calls the backend: `api()` for JSON (throws `ApiError` with `status`, `code`, `message`, `extra`), `events()` for SSE, `useMe()`, `useMode()` (`mock`, `demo`). Don't call `fetch` or `EventSource` elsewhere.

@@ -68,6 +68,7 @@ Checking a deploy: open the site and sign in with Discord. If sign-in fails or p
 - [x] Courier drop with `session_key` and lockout, live drop progress, pickup link, invite with consent and camera.
 - [x] **Admin pages** use the real admin endpoints (overview, users, overdue and take-out, alerts, invites, health) and update live. On the simulated locker the superadmin also gets test tools on Health: pick a fake-locker scenario, or wipe all test data except the users.
 - [x] **Deployed to Vercel** at https://anti-fanum-tax-vault.vercel.app with the CLI. Redeploy with `npx vercel --prod` after changes.
+- [x] Admin overview has an "Open dashboard" link to Grafana at `${VITE_API_URL}/grafana/` (the backend's `dashboard` profile must be running).
 - [x] Admin Health explains the Discord bot (online status, the permissions it needs, the status channels) next to the "Test Discord" button.
 - [ ] **Check the real Discord sign-in end to end** once the backend runs with real Discord credentials. It has only been tested through mock mode.
 - [ ] Try the camera on real phones (iOS Safari and Android Chrome). It was tested with Chrome's fake camera.
