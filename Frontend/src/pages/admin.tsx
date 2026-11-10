@@ -476,6 +476,7 @@ const DOORS = [['c1_out', 'C1 outside'], ['c1_in', 'C1 inside'], ['c2_out', 'C2 
 const ALERT_COLOUR: Record<string, string> = {
   forced_door: 'var(--danger)', door_left_open: 'var(--ember)', tamper: 'var(--muted)', interlock_fault: 'var(--fire)',
   face_failures: 'var(--sky)', bad_codes: 'var(--sky-deep)', no_weight: 'var(--green)', liveness_unavailable: 'var(--ember-deep)',
+  after_hours_motion: 'var(--danger-deep)',
 }
 const DAY = 864e5
 const countMax = (m: number) => Math.max(4, Math.ceil(m / 4) * 4)   // quarters stay whole numbers

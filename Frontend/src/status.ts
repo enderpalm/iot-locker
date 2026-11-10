@@ -68,7 +68,7 @@ export const compartmentView = (state: string) => COMPARTMENT[state] ?? COMPARTM
 const ALERTS: Record<string, string> = {
   forced_door: 'Door forced open', door_left_open: 'Door left open', interlock_fault: 'Door interlock fault', tamper: 'Tamper detected',
   face_failures: 'Repeated face failures', bad_codes: 'Repeated wrong codes', no_weight: 'Door closed with no parcel weight',
-  liveness_unavailable: 'Liveness service unavailable',
+  liveness_unavailable: 'Liveness service unavailable', after_hours_motion: 'Motion after hours',
 }
 export const alertLabel = (type: string) => ALERTS[type] ?? type
 

@@ -58,6 +58,7 @@ test('admin helpers', () => {
   assert.equal(healthChip('ok'), 'online'); assert.equal(healthChip('down'), 'offline'); assert.equal(healthChip('degraded'), 'degraded')
   assert.deepEqual([compartmentView('stored').parcel, compartmentView('open_inside').door, compartmentView('nonsense').label], [true, 'in', 'Fault'])
   assert.equal(alertLabel('forced_door'), 'Door forced open'); assert.equal(alertLabel('new_type'), 'new_type')
+  assert.equal(alertLabel('after_hours_motion'), 'Motion after hours')
   assert.equal(inviteChip('open'), 'pending'); assert.equal(inviteChip('used'), 'used')
   assert.equal(kg(842), '0.84 kg'); assert.equal(kg(null), 'no reading')
   assert.equal(hoursLeft('2026-11-08T12:00:00Z', Date.parse('2026-11-08T00:30:00Z')), 11); assert.equal(hoursLeft('2026-11-08T00:00:00Z', Date.parse('2026-11-08T05:00:00Z')), 0)
