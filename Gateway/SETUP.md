@@ -43,7 +43,7 @@ Edit with `nano .env`, then `sudo systemctl restart vault-gateway`.
 | `MQTT_CAFILE` | Leave it commented out. The Pi already trusts the broker's certificate. |
 | `FAKE_EMBED` | `1` until the face model is in, so enrollment and face attempts can be tested |
 | `LIVENESS_URL`, `MATCH_THRESHOLD` | Leave them for now (README, "Settings") |
-| `PIR_PIN`, `LED_PIN`, `LIGHT_I2C_ADDR`, `CAMERA`, ... | The hardware, section 6. Empty means that part is off. |
+| `PIR_PIN`, `LIGHT_I2C_ADDR`, `CAMERA`, ... | The hardware, section 6. Empty means that part is off. |
 
 ## 3. First connection
 
@@ -110,16 +110,17 @@ Pins and the I2C address aren't decided yet, so they are all empty in `.env.exam
 | `PIR_HOLD_S` | `5` | Seconds a person still counts as present after the PIR goes low. Tune it so a person standing still doesn't drop out. |
 | `LIGHT_I2C_ADDR` | empty | BH1750 light sensor on I2C bus 1. Usually `0x23`, or `0x5C` if its ADDR pin is high. |
 | `LIGHT_EVERY_S` | `5` | How often `locker/gateway/light` is sent |
-| `LUX_DARK` | `50` | Below this lux, the LED turns on while the camera is awake. Tune it at the locker. |
-| `LED_PIN` | empty | Face LED, through the MOSFET gate (PWM) |
-| `LED_LEVEL` | `1.0` | LED brightness, PWM duty from 0 to 1 |
+| `LUX_DARK` | `50` | Below this lux the office counts as closed, so motion raises an alert. Tune it at the locker. |
+| `MOTION_CONFIRM_S` | `3` | Seconds the PIR must be active (within `MOTION_WINDOW_S`) before the dark-motion alert. Above your PIR's own hold time, so one glitch doesn't alert. |
+| `MOTION_WINDOW_S` | `10` | The window `MOTION_CONFIRM_S` is counted in |
+| `MOTION_ALERT_COOLDOWN_S` | `300` | At most one dark-motion alert per visit, and none within this many seconds of the last |
 | `CAMERA` | empty | `picamera2` for the Pi Camera Module, `usb` for a webcam (then also `sudo apt install python3-opencv`) |
 
 What it does:
 
-- Sends `locker/gateway/presence {"present": true|false}` each time presence changes, and `locker/gateway/light {"lux", "led_on"}` every `LIGHT_EVERY_S` seconds (both QoS 0).
+- Sends `locker/gateway/presence {"present": true|false}` each time presence changes, and `locker/gateway/light {"lux"}` every `LIGHT_EVERY_S` seconds (both QoS 0).
 - Wakes the camera only when someone is there **and** the waiting list isn't empty. It then passes frames to the face check. The camera sleeps again when the person leaves, after the last attempt of a visit, and during the 30 s pause after 3 failed attempts. After a visit ends, the person has to step away and come back for a new try.
-- The LED is on only while the camera is awake and it's dark. Only readings taken with the LED off decide "dark", because the sensor also sees the LED. With no light sensor, the LED is on whenever the camera is awake.
+- **After-hours alert:** the office is closed when it's dark. If the light reads below `LUX_DARK` and the PIR has been active for `MOTION_CONFIRM_S` of the last `MOTION_WINDOW_S` seconds, it sends `locker/alert/after_hours_motion` (QoS 1): a Discord card and a row on the admin Alerts page. Once per visit, and not again within `MOTION_ALERT_COOLDOWN_S`. With no light sensor it never fires.
 
 Checks:
 
@@ -129,7 +130,7 @@ uv run --env-file .env python -c 'import hardware; print(hardware.open_light()()
 rpicam-hello --list-cameras                     # the Pi Camera Module is found
 ```
 
-Wave at the PIR and ask the VM person to watch `locker/gateway/presence` in `watch_all`. Cover the light sensor and check `lux` drops in `locker/gateway/light`. To find a good `LUX_DARK`, read the lux at the locker by day and at night.
+Wave at the PIR and ask the VM person to watch `locker/gateway/presence` in `watch_all`. Cover the light sensor and check `lux` drops in `locker/gateway/light`. To find a good `LUX_DARK`, read the lux at the locker with the office lights on and off. To test the alert, cover the light sensor, wait for the next `light` reading, then keep moving in front of the PIR for a few seconds: `watch_all` shows `locker/alert/after_hours_motion`. If a single wave already alerts, raise `MOTION_CONFIRM_S` above your PIR's hold time.
 
 ## 7. Testing each `locker/gateway/*` and `locker/node/*` topic
 
@@ -145,6 +146,7 @@ Wave at the PIR and ask the VM person to watch `locker/gateway/presence` in `wat
 | `locker/gateway/feedback` | bridge → Pi | 1 / no | the Pi only logs it (no LED pattern yet) |
 | `locker/gateway/presence` | Pi → bridge | 0 / no | sent once `PIR_PIN` is set |
 | `locker/gateway/light` | Pi → bridge | 0 / no | sent once `LIGHT_I2C_ADDR` is set |
+| `locker/alert/after_hours_motion` | Pi → bridge | 1 / no | sent for motion in the dark, once `PIR_PIN` and `LIGHT_I2C_ADDR` are set |
 | `locker/alert/face_failures`, `liveness_unavailable` | Pi → bridge | 1 / no | works |
 
 **`status`.** Run `sudo systemctl restart vault-gateway`. `watch_all` shows `{"online": false}`, then `{"online": true, ...}`. Stop it for more than a few seconds (`sudo systemctl stop vault-gateway`) to be sure the last will fires. Bridge on: the Health page follows, and Discord gets an offline and an online card.
@@ -163,7 +165,7 @@ Offline delete: commands sent while the Pi is offline are delivered when it reco
 
 **`feedback`.** The VM person runs `as_bridge -t locker/gateway/feedback -m '{"attempt_id": "x", "result": "denied"}'`. The Pi log shows `feedback: denied`.
 
-**`presence` and `light`.** `as_gateway -t locker/gateway/presence -m '{"present": true}'` and `as_gateway -t locker/gateway/light -m '{"lux": 80, "led_on": false}'`. Both show in `watch_all`. With the sensors wired, the gateway sends them by itself (section 6).
+**`presence` and `light`.** `as_gateway -t locker/gateway/presence -m '{"present": true}'` and `as_gateway -t locker/gateway/light -m '{"lux": 80}'`. Both show in `watch_all`. With the sensors wired, the gateway sends them by itself (section 6).
 
 **`locker/node/*` (the ESP32 relay).** Without the ESP32, set `NODE_I2C_ADDR=fake` in `.env` and restart. `watch_all locker/node/#` shows `locker/node/status {"online": true, "fw": "fake"}` and about one `locker/node/telemetry` a second. Bridge on: the Health page shows the node online, and a drop on the website gets a `node/ack` `unlocked` from the Pi. If every unlock ends in `node_unavailable` and the Pi log says `dropped stale node/cmd`, the Pi's clock is off (`timedatectl`).
 

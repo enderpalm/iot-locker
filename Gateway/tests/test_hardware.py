@@ -1,4 +1,6 @@
-from hardware import camera_should_wake, led_should_be_on
+import math
+
+from hardware import MOTION_ALERT_COOLDOWN_S, MOTION_CONFIRM_S, MOTION_WINDOW_S, TICK_S, camera_should_wake, motion_alert_due
 
 
 def test_camera_wakes_only_for_a_person_with_parcels_waiting():
@@ -12,8 +14,34 @@ def test_camera_stays_asleep_while_paused_or_after_final_attempt():
     assert not camera_should_wake(True, {7}, paused=False, session_done=True)
 
 
-def test_led_only_when_camera_awake_and_dark():
-    assert led_should_be_on(True, 10.0, 50)
-    assert not led_should_be_on(True, 200.0, 50)
-    assert not led_should_be_on(False, 10.0, 50)
-    assert led_should_be_on(True, None, 50)    # no light sensor: light the face anyway
+NOW, DARK, BRIGHT = 100.0, 10.0, 200.0
+
+
+def ticks(seconds: float, end=NOW):
+    """PIR-active ticks (time, seconds covered) adding up to `seconds`, ending at `end`."""
+    n = round(seconds / TICK_S)
+    return [(end - i * TICK_S, TICK_S) for i in range(n)]
+
+
+def test_motion_in_the_dark_for_long_enough_alerts():
+    assert motion_alert_due(ticks(MOTION_CONFIRM_S), NOW, DARK, alerted_this_visit=False, last_alert=-math.inf)
+
+
+def test_short_glitch_does_not_alert():
+    assert not motion_alert_due(ticks(MOTION_CONFIRM_S - 0.4), NOW, DARK, False, -math.inf)
+
+
+def test_motion_outside_the_window_does_not_count():
+    old = ticks(MOTION_CONFIRM_S, end=NOW - MOTION_WINDOW_S - 1)
+    assert not motion_alert_due(old, NOW, DARK, False, -math.inf)
+
+
+def test_no_alert_in_light_or_without_a_light_sensor():
+    assert not motion_alert_due(ticks(MOTION_CONFIRM_S), NOW, BRIGHT, False, -math.inf)
+    assert not motion_alert_due(ticks(MOTION_CONFIRM_S), NOW, None, False, -math.inf)
+
+
+def test_once_per_visit_and_not_within_the_cooldown():
+    assert not motion_alert_due(ticks(MOTION_CONFIRM_S), NOW, DARK, alerted_this_visit=True, last_alert=-math.inf)
+    assert not motion_alert_due(ticks(MOTION_CONFIRM_S), NOW, DARK, False, last_alert=NOW - MOTION_ALERT_COOLDOWN_S + 1)
+    assert motion_alert_due(ticks(MOTION_CONFIRM_S), NOW, DARK, False, last_alert=NOW - MOTION_ALERT_COOLDOWN_S)

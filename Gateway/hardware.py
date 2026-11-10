@@ -1,9 +1,10 @@
-"""Locker-side hardware for the gateway: PIR presence sensor, BH1750 light sensor, face-lighting LED, camera.
+"""Locker-side hardware for the gateway: PIR presence sensor, BH1750 light sensor, camera.
 Pins and the I2C address are not decided yet. Each part is off while its setting is empty, so this also runs
 on a laptop with nothing wired. Hardware libraries are imported only when a part is turned on.
 
-Publishes locker/gateway/presence {"present"} on change and locker/gateway/light {"lux", "led_on"} (QoS 0).
-Wakes the camera only when someone is there AND parcels are waiting, and feeds frames to Gateway.attempt()."""
+Publishes locker/gateway/presence {"present"} on change and locker/gateway/light {"lux"} (QoS 0).
+Wakes the camera only when someone is there AND parcels are waiting, and feeds frames to Gateway.attempt().
+The office is closed when it's dark, so motion in the dark raises locker/alert/after_hours_motion (QoS 1)."""
 import asyncio
 import base64
 import io
@@ -11,6 +12,7 @@ import logging
 import math
 import os
 import time
+from collections import deque
 
 import aiomqtt
 
@@ -19,9 +21,12 @@ PIR_PIN = e("PIR_PIN", "")                    # BCM number
 PIR_HOLD_S = float(e("PIR_HOLD_S", "5"))      # still "present" this long after the PIR goes low
 LIGHT_I2C_ADDR = e("LIGHT_I2C_ADDR", "")      # BH1750: 0x23, or 0x5C with its ADDR pin high
 LIGHT_EVERY_S = float(e("LIGHT_EVERY_S", "5"))
-LUX_DARK = float(e("LUX_DARK", "50"))         # below this the LED lights the face; tune on site
-LED_PIN = e("LED_PIN", "")                    # BCM number, drives the MOSFET gate
-LED_LEVEL = float(e("LED_LEVEL", "1.0"))      # PWM duty 0..1
+LUX_DARK = float(e("LUX_DARK", "50"))         # below this the office counts as closed; tune on site
+# Motion in the dark: PIR active this many seconds within the window. Many PIR modules hold their output high
+# for 2-3 s after a single trigger, so a glitch stays under MOTION_CONFIRM_S and a moving person goes over it.
+MOTION_CONFIRM_S = float(e("MOTION_CONFIRM_S", "3"))
+MOTION_WINDOW_S = float(e("MOTION_WINDOW_S", "10"))
+MOTION_ALERT_COOLDOWN_S = float(e("MOTION_ALERT_COOLDOWN_S", "300"))
 CAMERA = e("CAMERA", "")                      # picamera2 | usb | empty = off
 TICK_S = 0.2
 
@@ -34,9 +39,14 @@ def camera_should_wake(present: bool, waiting: set[int], paused: bool, session_d
     return present and bool(waiting) and not paused and not session_done
 
 
-def led_should_be_on(camera_awake: bool, lux: float | None, dark_below: float) -> bool:
-    """LED only while the camera is awake and it's dark. No light sensor: light the face anyway."""
-    return camera_awake and (lux is None or lux < dark_below)
+def motion_alert_due(active: list[tuple[float, float]], now: float, lux: float | None,
+                     alerted_this_visit: bool, last_alert: float) -> bool:
+    """`active` holds (tick time, seconds it covered) for ticks with the PIR high. Alert when it's dark, the PIR
+    was high MOTION_CONFIRM_S of the last MOTION_WINDOW_S, once per visit and not within the cooldown.
+    No light sensor = never: without it every motion would alert."""
+    if lux is None or lux >= LUX_DARK or alerted_this_visit or now - last_alert < MOTION_ALERT_COOLDOWN_S:
+        return False
+    return round(sum(dt for t, dt in active if t > now - MOTION_WINDOW_S), 3) >= MOTION_CONFIRM_S
 
 
 # ---- devices: each open_* returns None when its setting is empty ------------
@@ -47,16 +57,9 @@ def open_pir():
     return DigitalInputDevice(int(PIR_PIN))      # PIR output is push-pull, active high
 
 
-def open_led():
-    if not LED_PIN:
-        return log.info("LED_PIN empty: no face LED")
-    from gpiozero import PWMLED
-    return PWMLED(int(LED_PIN))
-
-
 def open_light():
     if not LIGHT_I2C_ADDR:
-        return log.info("LIGHT_I2C_ADDR empty: no light sensor, gateway/light not sent")
+        return log.info("LIGHT_I2C_ADDR empty: no light sensor, gateway/light and the after-hours alert are off")
     from smbus2 import SMBus, i2c_msg
     addr, bus = int(LIGHT_I2C_ADDR, 0), SMBus(1)
     bus.write_byte(addr, 0x10)                   # continuous high-res mode, ~120 ms per reading
@@ -104,19 +107,25 @@ async def send(gw, sub: str, payload: dict):
 
 
 async def sense_loop(gw):
-    pir, led, light = open_pir(), open_led(), open_light()
+    pir, light = open_pir(), open_light()
     if not CAMERA:
         log.info("CAMERA empty: no camera, face pickup off")
     present, last_seen, session_done = False, -math.inf, False
-    lux, next_light, cam, led_on = None, 0.0, None, False
+    lux, next_light, cam = None, 0.0, None
+    active, prev, alerted, last_alert = deque(), time.monotonic(), False, -math.inf   # after-hours motion
     while True:
         try:
             now = time.monotonic()
+            dt, prev = min(now - prev, 1.0), now   # ponytail: a stalled tick counts as at most 1 s of motion
             if pir and pir.is_active:
                 last_seen = now
+                active.append((now, dt))
+            while active and active[0][0] <= now - MOTION_WINDOW_S:
+                active.popleft()
             if (now - last_seen < PIR_HOLD_S) != present:
                 present = not present
                 session_done = session_done and present   # walking away ends the visit
+                alerted = alerted and present
                 await send(gw, "presence", {"present": present})
 
             awake = camera_should_wake(present, gw.waiting, now < gw.paused_until, session_done) and bool(CAMERA)
@@ -126,17 +135,16 @@ async def sense_loop(gw):
                 cam[1]()
                 cam = None
 
-            led_on = led_should_be_on(awake, lux, LUX_DARK)
-            if led:
-                led.value = LED_LEVEL if led_on else 0
-
             if light and now >= next_light:
-                reading = await asyncio.to_thread(light)
-                # the sensor sees our own LED, so only a reading taken with the LED off decides "dark"
-                if not led_on:
-                    lux = reading
+                lux = await asyncio.to_thread(light)
                 next_light = now + LIGHT_EVERY_S
-                await send(gw, "light", {"lux": round(reading, 1), "led_on": led_on})
+                await send(gw, "light", {"lux": round(lux, 1)})
+
+            if gw.client and motion_alert_due(active, now, lux, alerted, last_alert):
+                await gw.pub("locker/alert/after_hours_motion", {
+                    "type": "after_hours_motion", "door": None,
+                    "detail": f"motion for {MOTION_CONFIRM_S:g} s in the dark ({lux:.0f} lux)"})
+                alerted, last_alert = True, now
 
             if cam and gw.client:
                 # ponytail: no face detector here; embed() returns None for frames without a face.

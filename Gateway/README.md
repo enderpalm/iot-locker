@@ -8,7 +8,7 @@ This program runs on the Raspberry Pi at the locker. It does the face recognitio
 - **Phone enrollment:** when it gets `locker/gateway/enroll/cmd` `fetch`, it downloads the photos once from the API's one-time link and keeps only the face embeddings (`embeddings.json`, never the photos). It answers on `locker/gateway/enroll/progress`.
 - **Face delete:** `enroll/cmd` `delete` removes that person's embeddings. Commands sent while the Pi is offline are delivered when it reconnects.
 - **Sensor node relay** (`node.py`): the ESP32 (latches, door switches, load cells, IMU) never talks MQTT. It talks I2C to the Pi, and the Pi publishes `locker/node/ack`, `door`, `telemetry`, `status` and the door/tamper alerts for it, and passes `locker/node/cmd` unlocks on. Unlock commands older than 5 s are dropped, so nothing queued while the Pi was offline can open a door.
-- **Sensors** (`hardware.py`): the PIR presence sensor, the light sensor and the face LED. It publishes `locker/gateway/presence` and `locker/gateway/light`, and wakes the camera only when someone is there and a parcel is waiting.
+- **Sensors** (`hardware.py`): the PIR presence sensor and the light sensor. It publishes `locker/gateway/presence` and `locker/gateway/light`, raises `locker/alert/after_hours_motion` when the PIR sees someone moving in the dark (the office is closed then), and wakes the camera only when someone is there and a parcel is waiting.
 
 The full topic and payload list is in the project's `docs/mqtt-topics.md`. Every flow as a sequence diagram: [sequence-diagrams.md](sequence-diagrams.md).
 
@@ -32,7 +32,7 @@ It needs Linux, because the MQTT library doesn't run on Windows' default event l
 ## Tests
 
 ```sh
-uv run pytest      # the matching rule, camera wake and LED rules, and the node relay (stale commands, door/relock changes, alerts)
+uv run pytest      # the matching rule, camera wake and after-hours motion rules, and the node relay (stale commands, door/relock changes, alerts)
 ```
 
 ## Settings (`.env`)
@@ -49,8 +49,9 @@ uv run pytest      # the matching rule, camera wake and LED rules, and the node 
 | `PIR_HOLD_S` | Seconds a person still counts as present after the PIR goes low (5) |
 | `LIGHT_I2C_ADDR` | BH1750 light sensor address, usually `0x23`. Empty = no light sensor, `gateway/light` isn't sent. |
 | `LIGHT_EVERY_S` | How often `gateway/light` is sent (5 s) |
-| `LUX_DARK` | Below this lux the face LED turns on while the camera is awake (50). Tune it at the locker. |
-| `LED_PIN`, `LED_LEVEL` | Face LED (BCM GPIO number, through the MOSFET) and its PWM brightness 0 to 1 (1.0). Empty pin = no LED. |
+| `LUX_DARK` | Below this lux the office counts as closed, so motion raises `after_hours_motion` (50). Tune it at the locker. |
+| `MOTION_CONFIRM_S`, `MOTION_WINDOW_S` | Motion counts once the PIR is active this many seconds (3) within the window (10 s). Keep it above the PIR's own hold time so one glitch doesn't alert. |
+| `MOTION_ALERT_COOLDOWN_S` | One dark-motion alert per visit, and none within this many seconds of the last (300) |
 | `CAMERA` | `picamera2` (Pi Camera Module) or `usb` (webcam). Empty = no camera. |
 | `NODE_I2C_ADDR` | The ESP32 sensor node on I2C. Empty = no node, `locker/node/*` isn't sent. `fake` = an in-memory node, to test the plumbing. |
 | `TILT_ALERT_DEG` | Tilt at which `locker/alert/tamper` is sent (20). Tune it on the mounted locker. |

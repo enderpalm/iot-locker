@@ -28,6 +28,7 @@ Contents:
 14. Pi goes offline, comes back, and a stale command is dropped
 15. I2C link to the ESP32 fails
 16. Alerts the Pi works out from ESP32 state
+17. Motion after hours (PIR in the dark)
 
 ---
 
@@ -60,7 +61,7 @@ sequenceDiagram
         end
     end
     loop sensors (hardware.py)
-        P->>B: gateway/presence (on change), gateway/light (every 5 s)
+        P->>B: gateway/presence (on change), gateway/light {lux} (every 5 s)
     end
 ```
 
@@ -267,7 +268,7 @@ sequenceDiagram
     Note over P: gateway/waiting is not empty
     R->>P: walks up (PIR)
     P->>B: gateway/presence {present:true}
-    P->>P: camera on, LED on if dark (lux < LUX_DARK)
+    P->>P: camera on
     P->>P: embed(frame) → decide() against waiting owners only → match user 7
     P->>L: POST one matched frame (HTTPS)
     L-->>P: {live:true, score}
@@ -511,4 +512,33 @@ sequenceDiagram
     end
     B->>B: alerts table, Discord card with Acknowledge
     Note over B: bad_codes, no_weight and interlock_fault (bridge-side) come from the bridge itself
+```
+
+## 17. Motion after hours (PIR in the dark)
+
+```mermaid
+sequenceDiagram
+    actor X as Someone in the dark office
+    participant P as Pi
+    participant B as Bridge
+    participant A as API
+    participant U as Admin page
+
+    loop every 5 s
+        P->>P: read the light sensor → lux
+        P->>B: gateway/light {lux} (QoS 0)
+    end
+    X->>P: moves in front of the PIR
+    loop every 0.2 s tick
+        P->>P: PIR high? add the tick to the last-10-s window
+    end
+    alt lux < LUX_DARK and PIR high ≥ 3 s of the last 10 s, first time this visit, not within 5 min
+        P->>B: alert/after_hours_motion {door:null, "motion for 3 s in the dark (12 lux)"}
+        B->>B: alerts table, Discord card with Acknowledge
+        B->>A: alert passed on
+        A-->>U: Alerts page shows "Motion after hours"
+    else light on, a short glitch (< 3 s), already alerted this visit, or no light sensor
+        Note over P: no alert
+    end
+    Note over P: the visit ends once the PIR is quiet for PIR_HOLD_S (5 s)
 ```
