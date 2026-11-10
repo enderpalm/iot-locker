@@ -6,6 +6,7 @@ Topics (docs/mqtt-topics.md):
   publishes  locker/gateway/status (retained, last will), face, enroll/progress, locker/alert/face_failures
              (presence and light come from hardware.py)
   subscribes locker/gateway/waiting (retained), feedback, enroll/cmd
+The ESP32 sensor node talks I2C to the Pi only; node.py publishes locker/node/* for it and takes locker/node/cmd.
 Run: uv run --env-file .env python gateway.py"""
 import asyncio
 import json
@@ -98,6 +99,7 @@ class Gateway:
         self.deleted_at: dict[int, float] = {}   # user_id -> monotonic time of the last delete (not persisted)
         self.attempt_no = 0
         self.paused_until = 0.0
+        self.node = None                         # node.Node when NODE_I2C_ADDR is set
 
     def save(self):
         EMBEDDINGS_FILE.write_text(json.dumps(self.known))
@@ -108,7 +110,9 @@ class Gateway:
 
     # -- incoming --
     async def on_message(self, topic: str, m: dict):
-        if topic == f"{T}/waiting":
+        if topic == "locker/node/cmd" and self.node:
+            await self.node.on_cmd(self, m)
+        elif topic == f"{T}/waiting":
             self.waiting = {w["user_id"] for w in m.get("waiting", [])}
             log.info("waiting owners: %s", sorted(self.waiting))   # empty = camera can sleep
         elif topic == f"{T}/feedback":
@@ -189,11 +193,18 @@ class Gateway:
                     self.client = c
                     for t in ("waiting", "feedback", "enroll/cmd"):
                         await c.subscribe(f"{T}/{t}", qos=1)
+                    if self.node:
+                        # ponytail: QoS 0 so the persistent session never queues an unlock while the Pi is
+                        # offline (a replayed unlock would open a door with nobody there). node.cmd_fresh()
+                        # drops anything late that still gets through.
+                        await c.subscribe("locker/node/cmd", qos=0)
                     # ponytail: camera/liveness health are reported as configured, not probed
                     await self.pub(f"{T}/status", {"online": True, "fw": "0.1.0",
                                                    "camera": "ok" if FAKE_EMBED else "down",
                                                    "liveness_service": "ok" if LIVENESS_URL else "down"},
                                    retain=True)
+                    if self.node:
+                        await self.node.announce(self)
                     log.info("connected to %s:%s", MQTT_HOST, MQTT_PORT)
                     async for msg in c.messages:
                         try:
@@ -208,8 +219,13 @@ class Gateway:
 
 async def main():
     from hardware import sense_loop
+    from node import Node, open_node
     gw = Gateway()
-    await asyncio.gather(gw.run(), sense_loop(gw))
+    jobs = [gw.run(), sense_loop(gw)]
+    if link := open_node():
+        gw.node = Node(link)
+        jobs.append(gw.node.loop(gw))
+    await asyncio.gather(*jobs)
 
 
 if __name__ == "__main__":

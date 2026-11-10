@@ -62,3 +62,101 @@ def test_tamper_on_tilt_or_shake_edge():
     assert [a["type"] for a in node.alerts(snap(), tilted, {}, 0)] == ["tamper"]
     assert node.alerts(tilted, tilted, {}, 1) == []
     assert [a["type"] for a in node.alerts(snap(), snap(shake=True), {}, 0)] == ["tamper"]
+
+
+import asyncio
+
+
+class FakeGw:
+    def __init__(self):
+        self.client, self.sent = object(), []
+
+    async def pub(self, topic, payload, retain=False, qos=1):
+        self.sent.append((topic, payload, retain, qos))
+
+    def on(self, topic):
+        return [p for t, p, *_ in self.sent if t == topic]
+
+
+def cmd(door="c1_out", age_s=0, **kw):
+    ts = (datetime.now(UTC) - timedelta(seconds=age_s)).isoformat()
+    return {"request_id": "r1", "cmd": "unlock", "door": door, "ttl_s": 60, "ts": ts, **kw}
+
+
+def test_unlock_cmd_acks_with_request_id():
+    link, gw = node.FakeNode(), FakeGw()
+    asyncio.run(node.Node(link).on_cmd(gw, cmd()))
+    assert gw.on("locker/node/ack") == [{"request_id": "r1", "door": "c1_out", "state": "unlocked",
+                                         "ok": True, "reason": None}]
+    assert link.locks["c1_out"] == "unlocked"
+
+
+def test_stale_cmd_gets_no_ack_and_no_unlock():
+    link, gw = node.FakeNode(), FakeGw()
+    asyncio.run(node.Node(link).on_cmd(gw, cmd(age_s=60)))
+    assert gw.sent == [] and link.locks["c1_out"] == "locked"
+
+
+def test_interlock_refusal_acks_not_ok_and_alerts():
+    link, gw = node.FakeNode(), FakeGw()
+    link.doors["c1_in"] = False
+    asyncio.run(node.Node(link).on_cmd(gw, cmd()))
+    ack = gw.on("locker/node/ack")[0]
+    assert ack["ok"] is False and ack["reason"] == "interlock" and ack["state"] == "locked"
+    assert gw.on("locker/alert/interlock_fault")[0]["door"] == "c1_out"
+
+
+def test_commanded_change_not_reported_again_but_self_relock_is():
+    link, gw = node.FakeNode(), FakeGw()
+    n = node.Node(link)
+
+    async def go():
+        await n.tick(gw, 0)
+        await n.on_cmd(gw, cmd())
+        await n.tick(gw, 0.2)                    # sees "unlocked": already acked, nothing new
+        assert len(gw.on("locker/node/ack")) == 1
+        link.doors["c1_out"] = False
+        await n.tick(gw, 0.4)
+        link.doors["c1_out"], link.locks["c1_out"] = True, "locked"   # ESP32 relocked on close
+        await n.tick(gw, 0.6)
+    asyncio.run(go())
+    assert [d["closed"] for d in gw.on("locker/node/door")] == [False, True]
+    assert gw.on("locker/node/ack")[-1]["request_id"] is None
+
+
+def test_read_failures_mark_node_offline_then_online():
+    link, gw = node.FakeNode(), FakeGw()
+    n, real_read = node.Node(link), link.read
+
+    def broken():
+        raise OSError("i2c")
+
+    async def go():
+        link.read = broken
+        for i in range(node.NODE_FAIL_READS):
+            await n.tick(gw, i)
+        link.read = real_read
+        await n.tick(gw, 10)
+    asyncio.run(go())
+    st = [(p, r) for t, p, r, _ in gw.sent if t == "locker/node/status"]
+    assert st == [({"online": False}, True), ({"online": True, "fw": "fake"}, True)]
+
+
+def test_telemetry_at_1hz_matches_spec_shape():
+    link, gw = node.FakeNode(), FakeGw()
+    n = node.Node(link)
+
+    async def go():
+        for i in range(10):                      # 2 s of 0.2 s ticks
+            await n.tick(gw, i * node.NODE_POLL_S)
+    asyncio.run(go())
+    tel = [(p, q) for t, p, _, q in gw.sent if t == "locker/node/telemetry"]
+    assert len(tel) == 2 and all(q == 0 for _, q in tel)
+    assert set(tel[0][0]) >= {"weight_g", "doors", "locks", "tilt_deg", "shake"}
+
+
+def test_open_node_is_off_when_unset(monkeypatch):
+    monkeypatch.setattr(node, "NODE_I2C_ADDR", "")
+    assert node.open_node() is None
+    monkeypatch.setattr(node, "NODE_I2C_ADDR", "fake")
+    assert isinstance(node.open_node(), node.FakeNode)
