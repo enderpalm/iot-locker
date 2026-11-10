@@ -1,25 +1,24 @@
 # docs/mqtt-topics.md section 6. grafana has no broker access (it reads the database).
-user node
-topic write locker/node/ack
-topic write locker/node/door
-topic write locker/node/telemetry
-topic write locker/node/status
-topic write locker/alert/#
-topic read locker/node/cmd
-
+# The ESP32 node has no broker user: it talks I2C to the Pi, and the Pi publishes locker/node/* for it.
 user gateway
 topic write locker/gateway/status
 topic write locker/gateway/presence
 topic write locker/gateway/light
 topic write locker/gateway/face
 topic write locker/gateway/enroll/progress
+topic write locker/node/ack
+topic write locker/node/door
+topic write locker/node/telemetry
+topic write locker/node/status
 topic write locker/alert/#
 topic read locker/gateway/waiting
 topic read locker/gateway/feedback
 topic read locker/gateway/enroll/cmd
+topic read locker/node/cmd
 
 user bridge
 topic write locker/node/cmd
+topic write locker/node/status
 topic write locker/gateway/waiting
 topic write locker/gateway/feedback
 topic write locker/gateway/enroll/cmd

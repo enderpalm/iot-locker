@@ -59,3 +59,30 @@ def test_face_unlock_needs_match_liveness_pass_and_a_user():
     assert not face_unlock_ok({**ok, "liveness": {"result": "unavailable"}})
     assert not face_unlock_ok({**ok, "best_user_id": None})
     assert not face_unlock_ok({"match": True, "best_user_id": 7})            # liveness missing
+
+
+def test_gateway_offline_also_marks_node_offline(monkeypatch):
+    import asyncio
+    from app import bridge
+    pub = []
+
+    async def publish(topic, payload, retain=False):
+        pub.append((topic, payload, retain))
+
+    async def fetchval(*_):
+        return True
+
+    async def execute(*_):
+        pass
+    monkeypatch.setattr(bridge.bus, "publish", publish)
+    monkeypatch.setattr(bridge.db, "fetchval", fetchval)
+    monkeypatch.setattr(bridge.db, "execute", execute)
+    monkeypatch.setattr(bridge, "channel", lambda *_: None)
+
+    asyncio.run(bridge.on_status("locker/gateway/status", {"online": False}))
+    assert ("locker/node/status", {"online": False}, True) in pub
+
+    pub.clear()
+    asyncio.run(bridge.on_status("locker/gateway/status", {"online": True, "fw": "0.1.0"}))
+    asyncio.run(bridge.on_status("locker/node/status", {"online": False}))   # no loop back
+    assert pub == []

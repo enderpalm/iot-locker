@@ -371,6 +371,10 @@ async def on_status(topic, m):
             if sub in m:
                 await db.execute("UPDATE device_status SET online = $2, last_seen = now() WHERE device = $1",
                                  sub, m[sub] == "ok" and bool(m.get("online")))
+        if not m.get("online"):
+            # The ESP32 node talks I2C to the Pi only, so the gateway's last will covers it too.
+            # The Pi republishes the real node status when it comes back.
+            await bus.publish("locker/node/status", {"online": False}, retain=True)
 
 
 async def on_alert(topic, m):
