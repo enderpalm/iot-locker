@@ -190,7 +190,7 @@ Prices change, so check the Lightsail pricing page. As a guide: the 2 GB plan is
 
 | Situation | What to do | Saves |
 |---|---|---|
-| Developing, testing, demoing, or the Pi and ESP32 need the broker | **Leave it running.** | – |
+| Developing, testing, demoing, or the Pi needs the broker | **Leave it running.** | – |
 | Idle for a few days | Leave it running. The savings are too small to be worth the risk. | – |
 | Idle for weeks or months | Snapshot, then delete the instance. Keep the static IP (unattached, a small charge) so the address and certificate domain stay the same. | Most of the $12 |
 | The project is finished | Delete the instance, the snapshots and the static IP. | Everything |
