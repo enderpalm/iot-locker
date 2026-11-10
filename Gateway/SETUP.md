@@ -131,7 +131,7 @@ rpicam-hello --list-cameras                     # the Pi Camera Module is found
 
 Wave at the PIR and ask the VM person to watch `locker/gateway/presence` in `watch_all`. Cover the light sensor and check `lux` drops in `locker/gateway/light`. To find a good `LUX_DARK`, read the lux at the locker by day and at night.
 
-## 7. Testing each `locker/gateway/*` topic
+## 7. Testing each `locker/gateway/*` and `locker/node/*` topic
 
 "Bridge on" means the backend runs in real mode (`mqtt.md` section 4). `as_bridge` and `watch_all` are the VM person's commands.
 
@@ -164,6 +164,8 @@ Offline delete: commands sent while the Pi is offline are delivered when it reco
 **`feedback`.** The VM person runs `as_bridge -t locker/gateway/feedback -m '{"attempt_id": "x", "result": "denied"}'`. The Pi log shows `feedback: denied`.
 
 **`presence` and `light`.** `as_gateway -t locker/gateway/presence -m '{"present": true}'` and `as_gateway -t locker/gateway/light -m '{"lux": 80, "led_on": false}'`. Both show in `watch_all`. With the sensors wired, the gateway sends them by itself (section 6).
+
+**`locker/node/*` (the ESP32 relay).** Without the ESP32, set `NODE_I2C_ADDR=fake` in `.env` and restart. `watch_all locker/node/#` shows `locker/node/status {"online": true, "fw": "fake"}` and about one `locker/node/telemetry` a second. Bridge on: the Health page shows the node online, and a drop on the website gets a `node/ack` `unlocked` from the Pi. If every unlock ends in `node_unavailable` and the Pi log says `dropped stale node/cmd`, the Pi's clock is off (`timedatectl`).
 
 **Alerts.** `as_gateway -t locker/alert/face_failures -m '{"type": "face_failures", "door": null, "detail": "test, ignore"}'`. Bridge on: Discord gets a red card, and it shows on the admin Alerts page. Acknowledge it afterwards.
 
