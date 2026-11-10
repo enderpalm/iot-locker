@@ -148,7 +148,7 @@ For each topic: who sends it, who receives it, QoS and retain, what happens, and
 | `locker/gateway/enroll/cmd` | bridge → Pi | 1 / no | `fetch` and `delete` work; `capture` answers `not_built` |
 | `locker/gateway/enroll/progress` | Pi → bridge | 1 / no | works |
 | `locker/gateway/face` | Pi → bridge | 1 / no | sent by `attempt()`; needs the camera loop. The bridge logs it, and on match + liveness pass it unlocks the user's oldest stored parcel |
-| `locker/gateway/feedback` | bridge → Pi | 1 / no | the Pi only logs it (no LED yet) |
+| `locker/gateway/feedback` | bridge → Pi | 1 / no | the Pi logs it |
 | `locker/gateway/presence` | Pi → bridge | 0 / no | the bridge stores it; the Pi sends it once `PIR_PIN` is set |
 | `locker/gateway/light` | Pi → bridge | 0 / no | the bridge stores it; the Pi sends it once `LIGHT_I2C_ADDR` is set |
 | `locker/alert/face_failures`, `liveness_unavailable`, `after_hours_motion` | Pi → bridge | 1 / no | works |
@@ -166,7 +166,7 @@ Test it end to end (bridge on, `FAKE_EMBED=1`): open an invite link, accept, tak
 **`locker/gateway/face`.** One message per face attempt: `{"attempt_id", "attempt", "compared", "best_user_id", "score", "match", "liveness": {"result"}, "final"}`. The Pi only sends a frame to the liveness service after a match. The bridge stores every attempt in `face_attempts`. The bridge unlocks the inside door when `match` is true, `liveness.result` is `pass` and `best_user_id` has a stored parcel.
 Test (bridge on): `as_gateway -t locker/gateway/face -m '{"attempt_id": "6f1c1b3e-0000-4000-8000-000000000001", "attempt": 1, "compared": 1, "best_user_id": 7, "score": 0.42, "match": false, "liveness": {"result": "skipped"}, "final": false}'`. It appears in `watch_all`, and as a row in the `face_attempts` table. To test an unlock: in mock mode run the `pickup_face_ok` scenario, or send the same command with `"match": true, "liveness": {"result": "pass"}` and the `best_user_id` of a real stored order.
 
-**`locker/gateway/feedback`.** `{"attempt_id", "result": "unlocked"|"denied", "compartment"}`, so the Pi can show a green or red LED pattern. Sent for a face that passed: `unlocked` once the node acks, `denied` if the bridge refused (no stored parcel, busy, interlock).
+**`locker/gateway/feedback`.** `{"attempt_id", "result": "unlocked"|"denied", "compartment"}`, so the Pi's log shows how the bridge answered a face that passed. Sent for a face that passed: `unlocked` once the node acks, `denied` if the bridge refused (no stored parcel, busy, interlock).
 Test: `as_bridge -t locker/gateway/feedback -m '{"attempt_id": "x", "result": "denied"}'`. The Pi log shows `feedback: denied`.
 
 **`locker/gateway/presence` and `light`.** PIR and light sensor readings, `{"present": true}` and `{"lux": 120.5}`. The bridge stores them in `telemetry_env` for the history graphs.
