@@ -470,7 +470,7 @@ export function TossPlay({ auto = false, onToss, again = 'Hand him another plate
     if (busy) return
     timers.current.forEach(clearTimeout); timers.current = []
     const calm = reducedMotion()
-    const secretRound = room && !calm && (window.location.hash === '#surprise' || Math.random() < .05)
+    const secretRound = room && !calm && (window.location.hash === '#surprise' || Math.random() < .20)
     setRound(r => r + 1); setBusy(true)
     later(BOOM_MS, () => {
       onToss?.()

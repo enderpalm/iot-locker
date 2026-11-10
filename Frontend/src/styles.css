@@ -269,6 +269,9 @@ dialog.sheet[open] { animation: pop .3s var(--spring); }
   background: var(--surface); border: var(--border); border-radius: var(--r-card); box-shadow: 0 16px 40px rgba(36, 33, 29, .14);
   animation: pop .25s var(--spring); transform-origin: top right; overflow: hidden;
 }
+/* Narrow screens: the menu button sits right of the bell, so a panel anchored to the bell spilled off
+   the left edge. The topbar's backdrop-filter makes it the box `fixed` is placed in, so this spans the bar. */
+@media (max-width: 899px) { .dropdown { position: fixed; left: 16px; right: 16px; top: 64px; width: auto; } }
 .dropdown li { padding: 14px 18px; }
 .dropdown li.unread { box-shadow: inset 3px 0 0 var(--fire); }
 .dropdown .see-all { display: block; padding: 14px; text-align: center; border-top: var(--border); }
