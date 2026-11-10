@@ -64,7 +64,6 @@ Pins and the I2C address aren't decided yet, so they're empty by default. Each e
 - [ ] **Face model:** fill in `embed()` in `gateway.py`. It takes one base64 image and returns the embedding of the face in it, or `None` if there's no face.
 - [ ] **Camera and PIR loop** (`hardware.py`): written, but not tried on real hardware. It needs the pin numbers and the light sensor's address in `.env`, a check that frame capture works with the real camera, and a cheap face detector before `attempt()` (each frame goes to `embed()` for now).
 - [ ] **Liveness service:** choose one and match its request and response format in `check_liveness()`. It currently assumes `POST {image}` returns `{live, score}`.
-- [ ] **LED feedback** on `gateway/feedback`. It's only logged for now.
 - [ ] **Enrollment with the Pi camera** (`enroll/cmd` `capture`). It currently answers `failed: not_built`.
 - [ ] **Real health checks:** the status message reports camera and liveness as configured, not actually probed.
 - [x] **Run on boot:** the `vault-gateway` systemd service, installed by `setup.sh`.

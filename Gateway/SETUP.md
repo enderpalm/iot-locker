@@ -143,7 +143,7 @@ Wave at the PIR and ask the VM person to watch `locker/gateway/presence` in `wat
 | `locker/gateway/enroll/cmd` | bridge → Pi | 1 / no | `fetch` and `delete` work; `capture` answers `not_built` |
 | `locker/gateway/enroll/progress` | Pi → bridge | 1 / no | works |
 | `locker/gateway/face` | Pi → bridge | 1 / no | sent for each frame with a face, once the camera and face model are in; the bridge only logs it so far |
-| `locker/gateway/feedback` | bridge → Pi | 1 / no | the Pi only logs it (no LED pattern yet) |
+| `locker/gateway/feedback` | bridge → Pi | 1 / no | the Pi logs it |
 | `locker/gateway/presence` | Pi → bridge | 0 / no | sent once `PIR_PIN` is set |
 | `locker/gateway/light` | Pi → bridge | 0 / no | sent once `LIGHT_I2C_ADDR` is set |
 | `locker/alert/after_hours_motion` | Pi → bridge | 1 / no | sent for motion in the dark, once `PIR_PIN` and `LIGHT_I2C_ADDR` are set |

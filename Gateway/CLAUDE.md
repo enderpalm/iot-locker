@@ -21,7 +21,7 @@ Python program for the Raspberry Pi at the locker. It's an MQTT client that conn
   - Never run a second client with that ID: it would take over the session and its queued commands.
   - A delete always wins over an enrollment fetch still in flight (`deleted_at` in `enroll_fetch`). Keep that check when touching enrollment.
 - `locker/node/cmd` is subscribed at QoS 0 and dropped when its `ts` is more than 5 s off (`node.cmd_fresh`). Never raise it to QoS 1 while the session is persistent: the broker would replay unlocks queued while the Pi was offline.
-- `gateway/feedback` from the bridge is `unlocked` or `denied`. It's sent only for attempts where the face passed but the bridge refused or unlocked. It's only logged until the LED patterns exist.
+- `gateway/feedback` from the bridge is `unlocked` or `denied`. It's sent only for attempts where the face passed but the bridge refused or unlocked. The Pi only logs it (it has no LED).
 - `MATCH_THRESHOLD`, `PAUSE_S`, `PIR_HOLD_S`, `LUX_DARK` and the `MOTION_*` settings are tuning knobs for the real hardware and model. Keep them configurable.
 
 ## Style

@@ -280,7 +280,7 @@ sequenceDiagram
     P->>B: node/ack {unlocked}
     B->>B: compartment open_inside, event/flow {pickup, unlocked}
     B->>P: gateway/feedback {attempt_id, unlocked, compartment:1}
-    P->>P: LED "unlocked" pattern (logged only for now)
+    P->>P: logs "feedback: unlocked"
     Note over R,E: open, take the parcel, close: same as the end of diagram 7<br/>(order collected, method face)
     B->>P: gateway/waiting (retained) updated
     Note over P: other parcels for the same person: a new face check after leaving and coming back

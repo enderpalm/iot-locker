@@ -116,7 +116,7 @@ class Gateway:
             self.waiting = {w["user_id"] for w in m.get("waiting", [])}
             log.info("waiting owners: %s", sorted(self.waiting))   # empty = camera can sleep
         elif topic == f"{T}/feedback":
-            log.info("feedback: %s", m.get("result"))   # ponytail: drive the LED pattern here
+            log.info("feedback: %s", m.get("result"))   # logged only: the Pi has no LED
         elif topic == f"{T}/enroll/cmd":
             if m.get("cmd") == "fetch":
                 asyncio.create_task(self.enroll_fetch(m))   # don't block the message loop on HTTP
