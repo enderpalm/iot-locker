@@ -18,7 +18,7 @@ tilt = 0.8
 FLOWS = {"drop_ok", "drop_door_not_opened", "drop_no_weight", "locker_full", "interlock_refused",
          "pickup_ok", "pickup_parcel_left"}
 ALERTS = {"forced_door": ("forced_door", "c1_out"), "door_left_open": ("door_left_open", "c1_in"),
-          "tilt": ("tamper", None)}
+          "tilt": ("tamper", None), "after_hours_motion": ("after_hours_motion", None)}
 DEVICES = ("node", "gateway", "camera", "liveness_service", "bridge")
 
 

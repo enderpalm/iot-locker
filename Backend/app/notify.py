@@ -30,7 +30,8 @@ async def notify(user_id: int, type: str, title: str, body: str | None = None,
 
 ALERTS = {"forced_door": "Door forced open", "door_left_open": "Door left open", "interlock_fault": "Interlock fault",
           "tamper": "Tamper detected", "face_failures": "Repeated face failures", "bad_codes": "Repeated wrong codes",
-          "no_weight": "Door closed but no parcel weight", "liveness_unavailable": "Liveness service unavailable"}
+          "no_weight": "Door closed but no parcel weight", "liveness_unavailable": "Liveness service unavailable",
+          "after_hours_motion": "Motion after hours"}
 DEVICES = {"node": "Sensor node", "gateway": "Gateway", "bridge": "Bridge"}
 
 

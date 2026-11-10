@@ -141,7 +141,8 @@ CREATE INDEX bans_user ON bans (user_id, starts_at DESC);
 CREATE TABLE alerts (
     id          bigserial PRIMARY KEY,
     type        text NOT NULL CHECK (type IN ('forced_door', 'door_left_open', 'interlock_fault', 'tamper',
-                                              'face_failures', 'bad_codes', 'no_weight', 'liveness_unavailable')),
+                                              'face_failures', 'bad_codes', 'no_weight', 'liveness_unavailable',
+                                              'after_hours_motion')),
     door        text CHECK (door IN ('c1_out', 'c1_in', 'c2_out', 'c2_in')),
     detail      text,
     created_at  timestamptz NOT NULL DEFAULT now(),

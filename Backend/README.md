@@ -54,7 +54,7 @@ The mock adds a few extra endpoints under `/api/mock/`. You can try them from th
 Scenarios:
 - **Drop-off:** `drop_ok` (the default), `drop_door_not_opened`, `drop_no_weight`, `locker_full`, `interlock_refused`
 - **Pickup:** `pickup_ok`, `pickup_parcel_left`, `pickup_face_ok`, `pickup_liveness_fail`, `pickup_face_fail_x3`
-- **Alerts:** `forced_door`, `door_left_open`, `tilt`
+- **Alerts:** `forced_door`, `door_left_open`, `tilt`, `after_hours_motion`
 - **Devices:** `device_down:node` (also `gateway`, `camera`, `liveness_service`, `bridge`), `devices_up`
 - **Face enrollment:** `enroll_phone_failed`, `enroll_pi_failed` (Pi camera, from the admin page), `enroll_pi_ok` to reset
 

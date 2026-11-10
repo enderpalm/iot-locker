@@ -75,7 +75,8 @@ SELECT type, door, 'demo-data', created_at,
        CASE WHEN acked THEN least(created_at + interval '5 minutes', now()) END
 FROM (
     SELECT (ARRAY['forced_door', 'door_left_open', 'interlock_fault', 'tamper',
-                  'face_failures', 'bad_codes', 'no_weight', 'liveness_unavailable'])[1 + floor(random() * 8)::int] AS type,
+                  'face_failures', 'bad_codes', 'no_weight', 'liveness_unavailable',
+                  'after_hours_motion'])[1 + floor(random() * 9)::int] AS type,
            (ARRAY['c1_out', 'c1_in', 'c2_out', 'c2_in'])[1 + floor(random() * 4)::int] AS door,
            now() - random() * interval '7 days' AS created_at,
            random() < 0.7 AS acked

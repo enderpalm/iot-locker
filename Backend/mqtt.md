@@ -151,7 +151,7 @@ For each topic: who sends it, who receives it, QoS and retain, what happens, and
 | `locker/gateway/feedback` | bridge → Pi | 1 / no | the Pi only logs it (no LED yet) |
 | `locker/gateway/presence` | Pi → bridge | 0 / no | the bridge stores it; the Pi sends it once `PIR_PIN` is set |
 | `locker/gateway/light` | Pi → bridge | 0 / no | the bridge stores it; the Pi sends it once `LIGHT_I2C_ADDR` is set |
-| `locker/alert/face_failures`, `liveness_unavailable` | Pi → bridge | 1 / no | works |
+| `locker/alert/face_failures`, `liveness_unavailable`, `after_hours_motion` | Pi → bridge | 1 / no | works |
 
 **`locker/gateway/status`.** The Pi sends `{"online": true, "fw", "camera", "liveness_service"}` (retained) when it connects. If the connection drops, the broker sends the last will `{"online": false}` for it. The bridge updates `device_status` (admin Health page) and posts an "online"/"offline" card in the Discord alert channel when the state changes.
 Test: restart the gateway (`sudo systemctl restart vault-gateway`). `watch_all` shows `false`, then `true`. Bridge on: the Health page follows, and Discord gets the two cards. Stop it for longer than a few seconds to be sure the last will fires.
@@ -169,11 +169,13 @@ Test (bridge on): `as_gateway -t locker/gateway/face -m '{"attempt_id": "6f1c1b3
 **`locker/gateway/feedback`.** `{"attempt_id", "result": "unlocked"|"denied", "compartment"}`, so the Pi can show a green or red LED pattern. Sent for a face that passed: `unlocked` once the node acks, `denied` if the bridge refused (no stored parcel, busy, interlock).
 Test: `as_bridge -t locker/gateway/feedback -m '{"attempt_id": "x", "result": "denied"}'`. The Pi log shows `feedback: denied`.
 
-**`locker/gateway/presence` and `light`.** PIR and light sensor readings, `{"present": true}` and `{"lux": 120.5, "led_on": true}`. The bridge stores them in `telemetry_env` for the history graphs.
-Test: `as_gateway -t locker/gateway/presence -m '{"present": true}'` and `as_gateway -t locker/gateway/light -m '{"lux": 80, "led_on": false}'`.
+**`locker/gateway/presence` and `light`.** PIR and light sensor readings, `{"present": true}` and `{"lux": 120.5}`. The bridge stores them in `telemetry_env` for the history graphs.
+Test: `as_gateway -t locker/gateway/presence -m '{"present": true}'` and `as_gateway -t locker/gateway/light -m '{"lux": 80}'`.
 
 **`locker/alert/face_failures` and `locker/alert/liveness_unavailable`.** Sent by the Pi after 3 failed face attempts (the camera then pauses 30 s), or when the liveness service can't be reached (the unlock is refused, and the person uses the link). The bridge stores the alert and posts a red card with an Acknowledge button in the Discord alert channel. It shows on the admin Alerts page.
 Test (bridge on): `as_gateway -t locker/alert/face_failures -m '{"type": "face_failures", "door": null, "detail": "test, ignore"}'`. Acknowledge it in Discord or on the Alerts page afterwards.
+
+**`locker/alert/after_hours_motion`.** Sent by the Pi when the PIR sees someone moving while the light sensor reads dark (below `LUX_DARK`): the office is closed then, so nobody should be at the locker. Once per visit, at most every 5 minutes. Test (bridge on): `as_gateway -t locker/alert/after_hours_motion -m '{"type": "after_hours_motion", "door": null, "detail": "test, ignore"}'`. An existing database must allow the type first (see the `ALTER TABLE` in `docs/TODO.md`), or the alert is dropped with `bad alert` in the bridge log.
 
 ### 6.2 ESP32 node (through the Pi) ↔ backend
 

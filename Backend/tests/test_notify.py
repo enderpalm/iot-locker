@@ -92,3 +92,17 @@ def test_top_order_puts_the_status_category_first():
     assert top_order(chans, "10") is None                       # already first (tie broken by id)
     assert top_order(chans, "30") == [{"id": "30", "position": 0}, {"id": "10", "position": 1},
                                       {"id": "20", "position": 2}]
+
+
+def test_after_hours_motion_has_a_title():
+    assert alert_card({"type": "after_hours_motion", "door": None})["title"] == "🚨 Motion after hours"
+
+
+def test_every_titled_alert_type_is_allowed_by_the_schema():
+    import re
+    from pathlib import Path
+    from app.notify import ALERTS
+    sql = Path(__file__).parent.parent.joinpath("schema.sql").read_text(encoding="utf-8")
+    check = re.search(r"CREATE TABLE alerts \(.*?CHECK \(type IN \((.*?)\)\)", sql, re.S).group(1)
+    allowed = set(re.findall(r"'(\w+)'", check))
+    assert set(ALERTS) <= allowed, set(ALERTS) - allowed   # else the bridge's INSERT fails and the alert is lost
