@@ -48,7 +48,7 @@ sequenceDiagram
         P->>E: read()
         E-->>P: {weight_g, doors, locks, tilt_deg, shake}
         Note over P: first good read: online unknown → true
-        opt online changed
+        opt online changed, or 30 s since the last status (heals a late bridge "offline")
             P->>B: node/status {online:true, fw} (retained)
         end
         opt a door changed, or a latch relocked by itself

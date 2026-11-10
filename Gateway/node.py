@@ -25,6 +25,7 @@ NODE_I2C_ADDR = e("NODE_I2C_ADDR", "")   # empty = no node, fake = in-memory nod
 NODE_POLL_S = 0.2                 # fast enough that a door open+close is never missed between reads
 TELEMETRY_EVERY_S = 1.0
 NODE_FAIL_READS = 3               # this many failed reads in a row = node offline
+STATUS_EVERY_S = 30               # re-announce node/status, so a late bridge "offline" (gateway will) heals
 DOORS = ("c1_out", "c1_in", "c2_out", "c2_in")
 CMD_MAX_AGE_S = 5                 # the bridge gives up after ACK_TIMEOUT_S = 5 s anyway
 DOOR_OPEN_ALERT_S = 120           # mqtt-topics.md section 5
@@ -118,7 +119,7 @@ class Node:
         self.link, self.lock = link, asyncio.Lock()   # one I2C transaction at a time
         self.prev: dict | None = None
         self.online: bool | None = None               # unknown until the first read
-        self.fails, self.next_tel = 0, 0.0
+        self.fails, self.next_tel, self.next_status = 0, 0.0, 0.0
         self.open_since: dict[str, float] = {}
 
     async def _send(self, gw, topic: str, payload: dict, qos=1, retain=False):
@@ -136,6 +137,11 @@ class Node:
         if self.online is not None:
             await self._send(gw, "locker/node/status",
                              {"online": True, "fw": self.link.fw} if self.online else {"online": False}, retain=True)
+
+    async def _status(self, gw, online: bool, now: float):
+        if online != self.online or now >= self.next_status:
+            self.online, self.next_status = online, now + STATUS_EVERY_S
+            await self.announce(gw)
 
     async def on_cmd(self, gw, m: dict):
         now = datetime.now(UTC)
@@ -170,14 +176,11 @@ class Node:
                 cur = await asyncio.to_thread(self.link.read)
         except OSError:
             self.fails += 1
-            if self.fails >= NODE_FAIL_READS and self.online is not False:
-                self.online = False
-                await self.announce(gw)
+            if self.fails >= NODE_FAIL_READS:
+                await self._status(gw, False, now)
             return
         self.fails = 0
-        if self.online is not True:
-            self.online = True
-            await self.announce(gw)
+        await self._status(gw, True, now)
         for kind, p in changes(self.prev, cur):
             await self._send(gw, f"locker/node/{kind}", p)
         for a in alerts(self.prev, cur, self.open_since, now):

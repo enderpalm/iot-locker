@@ -160,3 +160,15 @@ def test_open_node_is_off_when_unset(monkeypatch):
     assert node.open_node() is None
     monkeypatch.setattr(node, "NODE_I2C_ADDR", "fake")
     assert isinstance(node.open_node(), node.FakeNode)
+
+
+def test_status_reannounced_so_a_late_bridge_offline_heals():
+    link, gw = node.FakeNode(), FakeGw()
+    n = node.Node(link)
+
+    async def go():
+        for t in (0, 10, 20, node.STATUS_EVERY_S, node.STATUS_EVERY_S + 10):
+            await n.tick(gw, t)
+    asyncio.run(go())
+    st = [p for t, p, *_ in gw.sent if t == "locker/node/status"]
+    assert st == [{"online": True, "fw": "fake"}] * 2
