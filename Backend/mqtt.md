@@ -1,4 +1,4 @@
-# MQTT: connecting the Pi gateway (and the ESP32 node) to the backend
+# MQTT: connecting the Pi gateway (and the ESP32 node behind it) to the backend
 
 Everything you need to make the locker's devices talk to the cloud backend: the broker on the Lightsail VM, the Raspberry Pi, and a check for every topic. It follows on from [setup.md](setup.md), which gets the VM running with HTTPS. The payload reference is `docs/mqtt-topics.md` (outside this repo); this guide covers setup and testing.
 
@@ -11,18 +11,19 @@ Commands marked **[VM]** run on the Lightsail VM in `~/iot-locker/Backend`. Comm
 4. [Switching the backend to the real locker](#4-switching-the-backend-to-the-real-locker)
 5. [Testing tools](#5-testing-tools)
 6. [Every topic, one by one](#6-every-topic-one-by-one)
-7. [The ESP32 node](#7-the-esp32-node)
+7. [The ESP32 node (behind the Pi)](#7-the-esp32-node-behind-the-pi)
 8. [When something goes wrong](#8-when-something-goes-wrong)
 
 ## 1. How it fits together
 
 ```
- Raspberry Pi (gateway) ──TLS :8883──┐                      ┌── api     (user "api")
-                                     ├──▶ Mosquitto on VM ◀──┤   plain :1883, inside Docker only
- ESP32 (node)          ──TLS :8883──┘                       └── bridge  (user "bridge")
+ ESP32 (node) ──I2C──▶ Raspberry Pi (gateway) ──TLS :8883──▶ Mosquitto on VM ◀──┬── api     (user "api")
+                                                                                   └── bridge  (user "bridge")
+                                                            plain :1883, inside Docker only
 ```
 
-- The Pi and the ESP32 connect **out** to the broker. Nothing connects in to the locker, so no port forwarding is needed at the locker's site.
+- The ESP32 never talks MQTT. It talks I2C to the Pi, and the Pi publishes `locker/node/*` for it with the `gateway` user (`node.py` in the Gateway branch).
+- The Pi connects **out** to the broker. Nothing connects in to the locker, so no port forwarding is needed at the locker's site.
 - Every client has its own broker user, and `mosquitto/acl` says which topics it may publish and read. A message a client isn't allowed to send is dropped silently.
 - The broker uses the same certificate Caddy already got for `DOMAIN`, so the Pi trusts it with no extra setup.
 - Only the bridge sends commands to hardware. The API asks the bridge (`locker/web/request`), and the bridge reports back (`locker/event/*`).
@@ -36,21 +37,22 @@ One time only. Run all of it from `~/iot-locker/Backend` **[VM]**.
 Lightsail → instance → **Networking** → **IPv4 Firewall** → **Add rule**: Custom, TCP, **8883**, any address. Never open 1883: it carries no encryption and stays inside Docker.
 
 ### 2.2 Broker users and passwords
-This makes a random password for each of the four users. The API and bridge passwords go into `.env`, and the node and gateway passwords are printed once for the devices.
+This makes a random password for each of the three users. The API and bridge passwords go into `.env`, and the gateway password is printed once for the Pi. The ESP32 has no broker user.
 
 ```sh
 cd ~/iot-locker/Backend
-for u in api bridge node gateway; do eval "PW_$u=$(openssl rand -hex 16)"; done
+for u in api bridge gateway; do eval "PW_$u=$(openssl rand -hex 16)"; done
 sed -i "s|^MQTT_PASSWORD=.*|MQTT_PASSWORD=$PW_api|; s|^MQTT_BRIDGE_PASSWORD=.*|MQTT_BRIDGE_PASSWORD=$PW_bridge|" .env
 [ -f mosquitto/passwd ] || touch mosquitto/passwd
 docker run --rm -v "$PWD/mosquitto:/m" eclipse-mosquitto:2.0.20 sh -c "
   mosquitto_passwd -b /m/passwd api $PW_api && mosquitto_passwd -b /m/passwd bridge $PW_bridge &&
-  mosquitto_passwd -b /m/passwd node $PW_node && mosquitto_passwd -b /m/passwd gateway $PW_gateway &&
+  mosquitto_passwd -b /m/passwd gateway $PW_gateway &&
+  (mosquitto_passwd -D /m/passwd node 2>/dev/null; true) &&
   chown 1883:1883 /m/passwd && chmod 600 /m/passwd"
-echo "gateway: $PW_gateway"; echo "node:    $PW_node"
+echo "gateway: $PW_gateway"
 ```
 
-Copy the gateway and node passwords into your password manager, then `clear` the terminal. If you lose one, run the block again; it replaces all four. Then put the new gateway and node passwords on the devices, and restart the API and bridge (`docker compose --profile cloud --profile real up -d --force-recreate api bridge`).
+Copy the gateway password into your password manager, then `clear` the terminal. If you lose it, run the block again; it replaces all three (and removes the old `node` user, if there is one). Then put the new gateway password on the Pi, and restart the API and bridge (`docker compose --profile cloud --profile real up -d --force-recreate api bridge`).
 
 `mosquitto/passwd` and `mosquitto/certs/` are gitignored, so `git pull` never touches them.
 
@@ -101,7 +103,7 @@ curl https://$(sed -n 's/^DOMAIN=//p' .env)/api/health/mode   # {"mock":false,"d
 - The bridge publishes the retained `locker/gateway/waiting` list when it starts, so the Pi's log shows `waiting owners: [...]` right away.
 - From now on, run `git pull && docker compose --profile cloud --profile real up -d --build` to update, instead of the `--profile cloud` command in setup.md.
 - Back to mock mode: add `MOCK_MODE=1` to `.env`, run `docker compose --profile real stop bridge`, then run `docker compose --profile cloud up -d --force-recreate api`. The broker can keep running.
-- Until the ESP32 runs its real firmware, the bridge gets no telemetry, so the courier page says the locker is full, and no one answers unlock commands. You can stand in for the node by hand (section 6.2).
+- Until the Pi relays a node (a real ESP32 over I2C, or `NODE_I2C_ADDR=fake`), the bridge gets no telemetry, so the courier page says the locker is full, and no one answers unlock commands. You can stand in for the node by hand (section 6.2).
 
 ## 5. Testing tools
 
@@ -113,10 +115,10 @@ cd ~/iot-locker/Backend
 BP=$(sed -n 's/^MQTT_BRIDGE_PASSWORD=//p' .env)
 watch_all() { docker compose exec -T mosquitto mosquitto_sub -h localhost -u bridge -P "$BP" -v -t "${1:-locker/#}"; }
 as_bridge() { docker compose exec -T mosquitto mosquitto_pub -h localhost -u bridge -P "$BP" -q 1 "$@"; }
-NODE_PW=<the node password from 2.2>      # only for the node tests in 6.2
-as_node()   { docker compose exec -T mosquitto mosquitto_pub -h localhost -u node -P "$NODE_PW" -q 1 "$@" </dev/null; }
+GW_PW=<the gateway password from 2.2>     # only for the node tests in 6.2 (the Pi publishes node/* as "gateway")
+as_node()   { docker compose exec -T mosquitto mosquitto_pub -h localhost -u gateway -P "$GW_PW" -q 1 "$@" </dev/null; }
 # stand-in node: answers every unlock command at once (the bridge gives the node only 5 s to answer)
-auto_ack()  { docker compose exec -T mosquitto mosquitto_sub -h localhost -u node -P "$NODE_PW" -t locker/node/cmd |
+auto_ack()  { docker compose exec -T mosquitto mosquitto_sub -h localhost -u gateway -P "$GW_PW" -t locker/node/cmd |
   while read -r m; do
     rid=$(echo "$m" | sed -n 's/.*"request_id": *"\([^"]*\)".*/\1/p'); door=$(echo "$m" | sed -n 's/.*"door": *"\([^"]*\)".*/\1/p')
     as_node -t locker/node/ack -m "{\"request_id\": \"$rid\", \"door\": \"$door\", \"state\": \"unlocked\", \"ok\": true, \"reason\": null}"
@@ -173,18 +175,18 @@ Test: `as_gateway -t locker/gateway/presence -m '{"present": true}'` and `as_gat
 **`locker/alert/face_failures` and `locker/alert/liveness_unavailable`.** Sent by the Pi after 3 failed face attempts (the camera then pauses 30 s), or when the liveness service can't be reached (the unlock is refused, and the person uses the link). The bridge stores the alert and posts a red card with an Acknowledge button in the Discord alert channel. It shows on the admin Alerts page.
 Test (bridge on): `as_gateway -t locker/alert/face_failures -m '{"type": "face_failures", "door": null, "detail": "test, ignore"}'`. Acknowledge it in Discord or on the Alerts page afterwards.
 
-### 6.2 ESP32 node ↔ backend
+### 6.2 ESP32 node (through the Pi) ↔ backend
 
-The node's firmware isn't in this repo yet. Until it is, test the bridge by standing in for the node with `as_node` (section 5; `NODE_PW` is the node password from 2.2).
+The Pi publishes these for the ESP32 (`node.py` in the Gateway branch). Without a node, test the bridge by standing in for it with `as_node` (section 5; `GW_PW` is the gateway password from 2.2), or run the Pi with `NODE_I2C_ADDR=fake`.
 
 | Topic | Direction | QoS / retained | What happens |
 |---|---|---|---|
-| `locker/node/cmd` | bridge → node | 1 / no | `{"request_id", "cmd": "unlock"|"lock", "door": "c1_out", "ttl_s": 60}` |
-| `locker/node/ack` | node → bridge | 1 / no | `{"request_id", "door", "state": "unlocked"|"locked", "ok", "reason"}`; refused: `ok: false`, `reason: "interlock"|"door_open"|"fault"` |
-| `locker/node/door` | node → bridge | 1 / no | `{"door", "closed"}` on every change |
-| `locker/node/telemetry` | node → bridge | 0 / no | about once a second: weights, doors, locks, tilt, shake. Stored for the graphs, and used to decide "parcel in" or "parcel out" |
-| `locker/node/status` | node → bridge | 1 / yes, and the last will | `{"online": true, "fw"}`; the last will is `{"online": false}` |
-| `locker/alert/<type>` | node → bridge | 1 / no | `forced_door`, `door_left_open`, `interlock_fault`, `tamper` |
+| `locker/node/cmd` | bridge → Pi | 1 / no (the Pi subscribes at QoS 0 and drops commands older than 5 s, so no stale unlock is replayed) | `{"request_id", "cmd": "unlock"|"lock", "door": "c1_out", "ttl_s": 60}` |
+| `locker/node/ack` | Pi (for the node) → bridge | 1 / no | `{"request_id", "door", "state": "unlocked"|"locked", "ok", "reason"}`; refused: `ok: false`, `reason: "interlock"|"door_open"|"fault"` |
+| `locker/node/door` | Pi (for the node) → bridge | 1 / no | `{"door", "closed"}` on every change |
+| `locker/node/telemetry` | Pi (for the node) → bridge | 0 / no | about once a second: weights, doors, locks, tilt, shake. Stored for the graphs, and used to decide "parcel in" or "parcel out" |
+| `locker/node/status` | Pi (for the node) → bridge | 1 / yes | `{"online": true, "fw"}` while the I2C link answers, `{"online": false}` after 3 failed reads. The bridge also sets it `{"online": false}` when the gateway's last will fires. |
+| `locker/alert/<type>` | Pi (for the node) → bridge | 1 / no | `forced_door`, `door_left_open`, `interlock_fault`, `tamper` |
 
 A whole drop-off by hand (bridge on). Open 3 SSH windows on the VM and paste the section 5 tools into each: `watch_all` in the first, `auto_ack` in the second, and the steps below in the third.
 
@@ -214,16 +216,12 @@ These never leave the VM. Watch them with `watch_all 'locker/event/#'` and `watc
 | `locker/event/enroll` | bridge → API | The Pi's enrollment answer, passed on |
 | `locker/alert/<type>` | any → bridge, API | Alerts. The bridge stores and posts them; the API pushes them to the admin pages. |
 
-## 7. The ESP32 node
+## 7. The ESP32 node (behind the Pi)
 
-What the firmware needs, so it matches the broker:
+The ESP32 has no network connection and no broker user. It talks I2C to the Pi, and the Pi's `node.py` (Gateway branch) turns that into the topics in section 6.2. What the I2C side must provide is in the docstring at the top of `node.py`: `read()`, `unlock(door, ttl_s)`, `lock(door)` and `fw`.
 
-- Host `DOMAIN`, port **8883**, TLS. Check the server certificate against the root CA of Caddy's certificate, normally Let's Encrypt's **ISRG Root X1**. To see which root it is: `openssl s_client -connect <DOMAIN>:8883 -showcerts </dev/null | grep -E "^ *(s|i):"` on any computer.
-- Username `node`, the node password from 2.2, a fixed client ID such as `node`.
-- Last will on `locker/node/status`, payload `{"online": false}`, QoS 1, retained. After connecting, publish `{"online": true, "fw": "0.1.0"}` there, retained.
-- Subscribe to `locker/node/cmd` (QoS 1). Publish `ack`, `door`, `telemetry` and `alert/<type>` as in section 6.2.
-- Get the time over NTP before connecting: TLS fails with a wrong clock, and every message needs a `ts`.
-- Enforce the interlock locally, so the doors stay safe when the broker or Wi-Fi is down.
+- The ESP32 still enforces the interlock locally and relocks by itself when the door closes or `ttl_s` runs out, so the doors stay safe when the Pi, the broker or the network is down.
+- The Pi works out `forced_door`, `door_left_open` (120 s) and `tamper` (`TILT_ALERT_DEG`, or shake) from the ESP32's raw state.
 
 ## 8. When something goes wrong
 
@@ -237,5 +235,6 @@ What the firmware needs, so it matches the broker:
 | Broker won't start, log says it can't load the certificate | Run `sudo sh mosquitto/sync-cert.sh`. The files in `mosquitto/certs/` must belong to user 1883. |
 | Health page says gateway down, but the Pi runs | The bridge isn't running (section 4), so nothing records the Pi's status. Check `docker compose logs --tail 50 bridge`. The status is retained, so the bridge picks it up as soon as it starts. |
 | Website says "The locker is offline right now" (`503 locker_offline`) | The API can't reach the broker: `MQTT_PASSWORD` in `.env` doesn't match the `api` user, or the broker is down. `docker compose logs --tail 20 api` shows `mqtt down (...)`. |
+| Every unlock ends in `node_unavailable`, and the Pi logs `dropped stale node/cmd` | The Pi's clock is off, so every command looks stale. `timedatectl` on the Pi must show `System clock synchronized: yes`. |
 | Courier page always says the locker is full | The bridge has no telemetry from the node (it needs at least one reading), or a compartment isn't `free` (admin page). |
 | `git pull` on the VM complains about `mosquitto/` | Only `passwd` and `certs/` belong to user 1883, and both are gitignored. If something else changed owner, run `sudo chown -R ubuntu:ubuntu mosquitto/acl mosquitto/mosquitto.conf mosquitto/sync-cert.sh`. |

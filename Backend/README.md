@@ -1,6 +1,6 @@
 # Anti-Fanum Tax Vault: backend
 
-This is the server for the smart parcel locker. It runs on a cloud host, together with the MQTT broker. The locker's own devices (the ESP32 node and the Raspberry Pi gateway in the `Gateway` branch) connect out to it, so nothing has to connect in to the locker. It does three jobs:
+This is the server for the smart parcel locker. It runs on a cloud host, together with the MQTT broker. The locker's Raspberry Pi gateway (the `Gateway` branch) connects out to it, and relays the ESP32 sensor node, which talks I2C to the Pi only, so nothing has to connect in to the locker. It does three jobs:
 
 1. **Web API** for the website. People sign in, create orders, get notifications, and the courier and pickup pages run through it.
 2. **Bridge**, the "brain" of the locker. It decides which compartment to use, sends the unlock commands to the hardware, and watches the weight and door sensors to tell when a parcel went in or came out.
@@ -152,12 +152,12 @@ To update: `git pull && docker compose --profile cloud up -d --build`. To reset 
 **Step-by-step guide for the broker, the Pi gateway and a test for every MQTT topic: [mqtt.md](mqtt.md).** In short:
 
 1. Do the mock-mode steps above. `API_URL` must be the public HTTPS address, because the gateway downloads enrollment photos from it.
-2. Give each broker user (`api`, `bridge`, `node`, `gateway`) its own random password. The `api` and `bridge` passwords go in `.env` (`MQTT_PASSWORD`, `MQTT_BRIDGE_PASSWORD`), the other two on the devices (mqtt.md, step 2.2).
+2. Give each broker user (`api`, `bridge`, `gateway`) its own random password. The `api` and `bridge` passwords go in `.env` (`MQTT_PASSWORD`, `MQTT_BRIDGE_PASSWORD`), the `gateway` one on the Pi (mqtt.md, step 2.2). The ESP32 has no broker user.
 3. Broker certificate: `sudo sh mosquitto/sync-cert.sh` copies Caddy's certificate for `DOMAIN` into `mosquitto/certs/` (gitignored). Run it daily from cron so the broker follows Caddy's renewals (mqtt.md, step 2.3).
 4. Open port 8883 (MQTT over TLS). Port 1883 stays inside Docker.
 5. Delete `MOCK_MODE` from `.env`, then `docker compose --profile cloud --profile real up -d --build`. This starts the database, API, Caddy, broker and bridge.
 
-The ESP32 node and the Pi gateway connect to `<DOMAIN>:8883`, each with its own broker username and password.
+Only the Pi gateway connects to `<DOMAIN>:8883`, with the `gateway` broker user. It publishes `locker/node/*` for the ESP32.
 
 Real mode needs Linux, because the MQTT library doesn't run on Windows' default event loop. On Windows, run it through Docker.
 
@@ -196,7 +196,6 @@ The real locker doesn't exist yet, so fill the panels with demo data. Use it onl
 - [x] Cloud VM: AWS Lightsail, running mock mode with real Discord sign-in behind Caddy's HTTPS ([setup.md](setup.md)).
 - [x] Broker certificate renewal: `mosquitto/sync-cert.sh` from a daily cron job copies Caddy's renewed certificate and restarts the broker ([mqtt.md](mqtt.md), step 2.3).
 - [ ] Switch the VM to the real locker and connect the Pi gateway ([mqtt.md](mqtt.md), sections 2 to 4).
-- [ ] The ESP32 node firmware has to connect with TLS to port 8883 (it used plain 1883 on the LAN before).
 
 Tip: some Windows machines reserve ports 8000 and 8883, so run the API on 9000 locally. A Linux host doesn't have this problem.
 
