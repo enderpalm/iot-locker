@@ -2,7 +2,7 @@
 backend in the cloud), plus two outgoing HTTPS calls: downloading enrollment photos from the API, and
 sending one already-matched frame to the liveness service. Nothing connects in to the Pi.
 
-Topics (docs/mqtt-topics.md):
+Topics (../protocol.md §2.2):
   publishes  locker/gateway/status (retained, last will), face, enroll/progress, locker/alert/face_failures
              (presence and light come from hardware.py)
   subscribes locker/gateway/waiting (retained), feedback, enroll/cmd
@@ -70,7 +70,7 @@ def embed(image_b64: str) -> list[float] | None:
 
 
 async def check_liveness(frame_b64: str) -> dict:
-    """ponytail: the liveness service and its request/response format are still open (mqtt-topics.md §7).
+    """ponytail: the liveness service and its request/response format are still open (../protocol.md §8).
     This assumes POST {image} -> {live: bool, score}. Any HTTP failure counts as `unavailable` (unlock refused)."""
     if not LIVENESS_URL:
         return {"result": "unavailable"}

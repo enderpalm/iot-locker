@@ -7,7 +7,7 @@ Get two values from them before you start:
 - **DOMAIN**: the VM's domain name, for example `203-0-113-7.sslip.io`.
 - **The gateway password**: the broker password for the `gateway` user (made in `mqtt.md` step 2.2).
 
-Commands here run on the Pi in `~/iot-locker/Gateway`. The topic and payload spec is `docs/mqtt-topics.md` in the project folder.
+Commands here run on the Pi in `~/iot-locker/Gateway`. Every topic and payload is in [`../protocol.md`](../protocol.md).
 
 ## 1. Install
 
