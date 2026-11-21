@@ -9,7 +9,7 @@ MODELS = {
     "face_recognition_sface_2021dec.onnx":
         "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx",
     "best_model.onnx":
-        "https://github.com/facenox/face-antispoof-onnx/raw/main/models/best_model.onnx",
+        "https://github.com/facenox/face-antispoof-onnx/releases/download/v1.0.0/best_model.onnx",
 }
 
 
