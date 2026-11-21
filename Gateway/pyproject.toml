@@ -3,7 +3,7 @@ name = "vault-gateway"
 version = "0.2.0"
 description = "Pi gateway for the Anti-Fanum Tax Vault: MQTT client, ESP32 UART relay, face recognition, two-stage liveness"
 requires-python = ">=3.11"
-dependencies = ["aiomqtt", "httpx", "pyserial"]
+dependencies = ["aiomqtt", "httpx", "pyserial", "onnxruntime"]
 
 [project.optional-dependencies]
 face = ["numpy", "opencv-python-headless", "onnxruntime"]

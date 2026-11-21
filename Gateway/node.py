@@ -172,6 +172,7 @@ def open_imu() -> ImuSensor | None:
     from smbus2 import SMBus
     addr, bus = int(IMU_I2C_ADDR, 0), SMBus(1)
     bus.write_byte_data(addr, 0x6B, 0x00)   # wake MPU6050 (±2 g = 16384 LSB/g)
+    time.sleep(0.05)                        # wait for MEMS oscillator startup
     return ImuSensor(lambda: tuple(v / 16384.0 for v in struct.unpack(">hhh", bytes(bus.read_i2c_block_data(addr, 0x3B, 6)))))
 
 

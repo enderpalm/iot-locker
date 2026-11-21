@@ -91,6 +91,7 @@ def open_light():
     from smbus2 import SMBus, i2c_msg
     addr, bus = int(LIGHT_I2C_ADDR, 0), SMBus(1)
     bus.write_byte(addr, 0x10)
+    time.sleep(0.18)                        # BH1750 first high-res integration (~120-180 ms)
 
     def read() -> float:
         msg = i2c_msg.read(addr, 2)
