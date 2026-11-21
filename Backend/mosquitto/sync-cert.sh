@@ -17,6 +17,6 @@ if cmp -s mosquitto/certs/new.pem mosquitto/certs/fullchain.pem; then
 fi
 docker compose exec -T caddy cat "$dir/$DOMAIN.key" > mosquitto/certs/privkey.pem
 mv mosquitto/certs/new.pem mosquitto/certs/fullchain.pem
-chown 1883:1883 mosquitto/certs/fullchain.pem mosquitto/certs/privkey.pem   # the broker runs as uid 1883
+chown -R 1883:1883 mosquitto/certs   # the broker runs as uid 1883; umask 077 made the dir root-only too
 docker compose --profile real restart mosquitto >/dev/null 2>&1 || true      # not started yet: nothing to restart
 echo "broker certificate updated for $DOMAIN"
