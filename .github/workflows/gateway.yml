@@ -1,0 +1,39 @@
+name: Gateway CI & Release
+
+on:
+  push:
+    branches: [Gateway]
+    tags: ["gateway-v*"]
+  pull_request:
+    branches: [Gateway]
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-release:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Gateway
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Sync dependencies
+        run: uv sync
+
+      - name: Run Gateway unit test suite
+        run: uv run pytest -q
+
+      - name: Update gateway-release tag on clean Gateway push
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/Gateway' || startsWith(github.ref, 'refs/tags/gateway-v'))
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -fa gateway-release -m "Verified Gateway release ${GITHUB_SHA::7}"
+          git push origin refs/tags/gateway-release --force

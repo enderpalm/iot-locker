@@ -34,7 +34,7 @@ flowchart LR
     api <--> db
   end
 
-  pi <-->|"MQTT over TLS :8883<br/>as gateway + node"| broker
+  pi <-->|"MQTT over TLS :8883<br/>one client: gateway"| broker
   api <--> web["Website<br/>courier · recipient · admin"]
   db --> grafana["Grafana"]
   bridge --> discord["Discord alerts"]

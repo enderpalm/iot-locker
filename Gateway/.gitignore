@@ -3,3 +3,6 @@ __pycache__/
 .pytest_cache/
 .env
 embeddings.json
+imu_baseline.json
+models/
+data/
