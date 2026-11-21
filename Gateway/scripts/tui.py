@@ -61,19 +61,22 @@ class Bench:
         if not (node.NODE_SERIAL_PORT or node.NODE_I2C_ADDR):
             node.NODE_SERIAL_PORT = "fake"
 
-        for name, fn, attr in (
+        migrations = (
             (f"PIR (GPIO {hardware.PIR_PIN or 'off'})", hardware.open_pir, "pir"),
             (f"BH1750 ({hardware.LIGHT_I2C_ADDR or 'off'})", hardware.open_light, "light"),
             (f"MPU6050 ({node.IMU_I2C_ADDR or 'off'})", node.open_imu, "imu"),
             (f"MAX7219 ({hardware.MATRIX_SPI or 'off'})", hardware.open_matrix, "matrix"),
             (f"ESP32 ({node.NODE_SERIAL_PORT or node.NODE_I2C_ADDR or 'off'})", node.open_node, "link"),
-        ):
+        )
+        for name, fn, attr in migrations:
             try:
                 val = fn()
                 setattr(self, attr, val)
                 self.log(f"{name}: {'READY' if val is not None else 'off'}")
             except Exception as err:
                 self.log(f"{name}: ERROR ({err})")
+        if self.matrix:
+            self.matrix.show("face", hold_s=5.0)
 
         models_ok = gateway.load_face_models()
         self.log(f"ONNX Face Models ({gateway.MODELS_DIR}): {'LOADED' if models_ok else 'missing (run scripts/download_models.py or FAKE_EMBED=1)'}")
