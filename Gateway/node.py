@@ -260,6 +260,145 @@ class FakeNode:
         return False
 
 
+class VirtualEsp32:
+    """Virtual ESP32 node speaking the real COBS + CRC-16 UART binary protocol (protocol.md §3) over an OS pty pair."""
+
+    def __init__(self, master_fd: int, slave_fd: int):
+        self.fd, self.slave_fd = master_fd, slave_fd
+        os.set_blocking(self.fd, False)
+        self.rx_buf = bytearray()
+        self.tx_seq, self.last_rx_seq = 0, 0
+        self.weights = [0, 0]                   # slot 1, slot 2 grams
+        self.doors = [True, True, True, True]   # True = closed
+        self.locks = [True, True, True, True]   # True = locked (servo latch)
+        self.opened = [False, False, False, False]
+        self.ttl_end = [0.0, 0.0, 0.0, 0.0]
+        self.leds = [(0, 0), (0, 0)]
+        self.faults = 0
+        self.last_state_at = 0.0
+        self._closed = False
+        self._send(T_HELLO, struct.pack("<BBBBB", PROTO_VERSION, 1, 0, 0, 1))
+
+    def _next_seq(self) -> int:
+        self.tx_seq = 1 if self.tx_seq >= 255 else self.tx_seq + 1
+        return self.tx_seq
+
+    def _send(self, ftype: int, payload: bytes = b""):
+        seq = self._next_seq() if ftype in R_TYPES else 0
+        try:
+            os.write(self.fd, encode_frame(ftype, seq, payload))
+        except OSError:
+            pass
+
+    def set_door(self, idx: int, closed: bool):
+        if self.doors[idx] == closed:
+            return
+        self.doors[idx] = closed
+        self._send(T_DOOR, bytes([idx, int(closed)]))
+        if not closed:
+            if self.locks[idx]:
+                self._send(T_ALERT, bytes([1, idx]))             # forced_door
+            else:
+                self.opened[idx] = True
+            if not self.doors[idx ^ 1]:
+                self._send(T_ALERT, bytes([3, idx]))             # interlock_fault (both doors of slot open)
+        elif not self.locks[idx] and self.opened[idx]:
+            self.locks[idx], self.opened[idx], self.ttl_end[idx] = True, False, 0.0
+            self._send(T_RESULT, struct.pack("<BBBB", 0, idx, 1, 0))   # self-relock on close
+
+    def set_weight(self, slot: int, grams: int):
+        self.weights[slot] = max(-32768, min(32767, int(grams)))
+        self.last_state_at = 0.0
+
+    def tick(self, now: float | None = None):
+        now = time.monotonic() if now is None else now
+        try:
+            while chunk := os.read(self.fd, 128):
+                for b in chunk:
+                    if b == 0:
+                        if self.rx_buf:
+                            raw = bytes(self.rx_buf); self.rx_buf.clear()
+                            self._on_frame(raw, now)
+                    else:
+                        self.rx_buf.append(b)
+                        if len(self.rx_buf) > 32:
+                            self.rx_buf.clear()
+        except BlockingIOError:
+            pass
+        except OSError:
+            return
+        for i in range(4):
+            if not self.locks[i] and not self.opened[i] and self.ttl_end[i] and now >= self.ttl_end[i]:
+                self.locks[i], self.ttl_end[i] = True, 0.0
+                self._send(T_RESULT, struct.pack("<BBBB", 0, i, 1, 0))
+        if now - self.last_state_at >= 0.1:
+            self.last_state_at = now
+            closed_bits = sum((1 << i) for i, c in enumerate(self.doors) if c)
+            locked_bits = sum((1 << i) for i, l in enumerate(self.locks) if l)
+            self._send(T_STATE, struct.pack("<hhBBB", self.weights[0], self.weights[1], closed_bits, locked_bits, self.faults))
+
+    def _on_frame(self, raw: bytes, now: float):
+        try:
+            ftype, seq, payload = decode_frame(raw)
+        except ValueError:
+            return
+        if ftype == T_LINK_ACK:
+            return
+        if ftype in R_TYPES:
+            self._send(T_LINK_ACK, bytes([seq]))
+            if ftype != T_SYNC and seq == self.last_rx_seq:
+                return
+            self.last_rx_seq = seq
+        if ftype == T_SYNC:
+            self._send(T_HELLO, struct.pack("<BBBBB", PROTO_VERSION, 1, 0, 0, 1))
+        elif ftype == T_CMD:
+            op, idx, ttl = struct.unpack("<BBB", payload)
+            if idx >= 4 or op not in (0, 1):
+                return self._send(T_RESULT, struct.pack("<BBBB", seq, idx, 1, 4))
+            if op == 0:
+                self.locks[idx], self.opened[idx], self.ttl_end[idx] = True, False, 0.0
+                return self._send(T_RESULT, struct.pack("<BBBB", seq, idx, 1, 0))
+            slot_base = (idx // 2) * 2
+            other = idx ^ 1
+            if not (self.doors[slot_base] and self.doors[slot_base + 1] and self.locks[other]):
+                return self._send(T_RESULT, struct.pack("<BBBB", seq, idx, int(self.locks[idx]), 1))
+            self.locks[idx], self.opened[idx] = False, False
+            self.ttl_end[idx] = now + (ttl or 60)
+            self._send(T_RESULT, struct.pack("<BBBB", seq, idx, 0, 0))
+        elif ftype == T_LED and payload[0] < 2:
+            self.leds[payload[0]] = (payload[1], payload[2])
+        elif ftype == T_TARE and payload[0] < 2:
+            s = payload[0]
+            if self.doors[s * 2] and self.doors[s * 2 + 1]:
+                self.weights[s] = 0
+
+    def loop(self):
+        while not self._closed:
+            self.tick()
+            time.sleep(0.02)
+
+    def close(self):
+        self._closed = True
+        for fd in (self.fd, self.slave_fd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def open_virtual_esp32(*, start_threads: bool = False) -> tuple[VirtualEsp32, "SerialLink"]:
+    """Create a VirtualEsp32 and a SerialLink connected over an OS pseudo-terminal (pty) pair."""
+    import pty, serial
+    master_fd, slave_fd = pty.openpty()
+    port = serial.Serial(os.ttyname(slave_fd), NODE_BAUD, timeout=0.02)
+    sim = VirtualEsp32(master_fd, slave_fd)
+    link = SerialLink(port, start_thread=start_threads)
+    link.sim = sim
+    if start_threads:
+        threading.Thread(target=sim.loop, daemon=True, name="virtual-esp32").start()
+    return sim, link
+
+
 class SerialLink:
     """UART COBS + CRC-16 transport to the ESP32 (protocol.md §3)."""
     handles_events = True
@@ -295,6 +434,8 @@ class SerialLink:
                 time.sleep(0.2)
 
     def step(self):
+        if hasattr(self, "sim"):
+            self.sim.tick()
         if getattr(self.port, "in_waiting", 0) > 0:
             self.feed(self.port.read(self.port.in_waiting))
 
@@ -437,6 +578,8 @@ def open_node():
         return log.info("NODE_SERIAL_PORT empty: no sensor node, locker/node/* not sent")
     if cfg == "fake":
         return FakeNode()
+    if cfg in ("sim", "pty"):
+        return open_virtual_esp32(start_threads=True)[1]
     import serial
     return SerialLink(serial.Serial(cfg, NODE_BAUD, timeout=0.05), start_thread=True)
 

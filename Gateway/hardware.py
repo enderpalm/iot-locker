@@ -81,8 +81,11 @@ def open_matrix() -> MatrixDisplay | None:
 def open_pir():
     if not PIR_PIN:
         return log.info("PIR_PIN empty: no presence sensor, camera never wakes")
-    from gpiozero import DigitalInputDevice
-    return DigitalInputDevice(int(PIR_PIN))
+    try:
+        from gpiozero import DigitalInputDevice
+        return DigitalInputDevice(int(PIR_PIN))
+    except Exception as err:
+        return log.warning("PIR_PIN %s busy or unavailable (%s): continuing without PIR", PIR_PIN, err)
 
 
 def open_light():

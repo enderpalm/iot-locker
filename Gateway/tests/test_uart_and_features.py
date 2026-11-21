@@ -1,5 +1,6 @@
 import asyncio
 import struct
+import time
 
 import gateway
 import hardware
@@ -171,3 +172,94 @@ def test_camera_capture_enrollment_and_matrix_feedback(tmp_path, monkeypatch):
     states = [p["state"] for t, p in sent if t.endswith("enroll/progress")]
     assert states == ["capturing", "capturing", "capturing", "done"]
     assert g.matrix.current == "slot_2"
+
+
+def test_virtual_esp32_uart_pty_end_to_end():
+    """VirtualEsp32 communicates with SerialLink over a real OS pty pair using COBS+CRC16 UART frames."""
+    sim, link = node.open_virtual_esp32()
+    try:
+        for _ in range(25):
+            sim.tick()
+            link.step()
+            if link.last_state is not None:
+                break
+            time.sleep(0.01)
+        snap = link.read()
+        assert link.fw == "1.0.0" and snap["doors"]["c1_out"] is True and snap["locks"]["c1_out"] == "locked"
+
+        # Web/Bridge asks Pi to unlock c1_out -> Pi sends UART CMD -> VirtualEsp32 unlocks servo and replies RESULT
+        res = link.unlock("c1_out", 60)
+        assert res == {"ok": True, "state": "unlocked", "reason": None}
+        assert sim.locks[0] is False
+
+        # Interlock enforced over UART: unlocking c1_in while c1_out is unlocked is refused with code 1
+        res_bad = link.unlock("c1_in", 60)
+        assert res_bad == {"ok": False, "state": "locked", "reason": "interlock"}
+
+        # User toggles reed switch in TUI (opens c1_out, drops 850 g parcel, closes c1_out) -> auto-relocks
+        sim.set_door(0, False)
+        sim.set_weight(0, 850)
+        sim.set_door(0, True)
+        for _ in range(20):
+            sim.tick()
+            link.step()
+            time.sleep(0.01)
+        snap2 = link.read()
+        assert snap2["weight_g"]["1"] == 850 and snap2["doors"]["c1_out"] is True and snap2["locks"]["c1_out"] == "locked"
+        kinds = [k for k, _ in link.events]
+        assert "door" in kinds and "ack" in kinds
+
+        # Forced door while locked -> VirtualEsp32 emits UART ALERT(forced_door)
+        link.events.clear()
+        sim.set_door(1, False)
+        for _ in range(15):
+            sim.tick()
+            link.step()
+            time.sleep(0.01)
+        alerts = [p for k, p in link.events if k == "alert"]
+        assert alerts and alerts[0]["type"] == "forced_door" and alerts[0]["door"] == "c1_in"
+    finally:
+        sim.close()
+
+
+def test_tui_bench_end_to_end_esp32_sensors_and_web_unlock():
+    """Bench TUI controls virtual ESP32 reed switches & load cells over UART and reflects web unlock commands."""
+    import scripts.tui as tui
+    from datetime import UTC, datetime
+    b = tui.Bench()
+    b.init_virtual_esp32()
+    sent = []
+
+    async def go():
+        async def pub(topic, payload, retain=False, qos=1):
+            sent.append((topic, payload))
+        b.gw.client = object()
+        b.gw.pub = pub
+
+        # 1. Initial tick brings node online and sends telemetry over UART -> MQTT
+        await b.step_async(now=1.0)
+        assert any(t == "locker/node/status" and p.get("online") is True for t, p in sent)
+
+        # 2. Web/Bridge sends locker/node/cmd unlock for c1_out -> Pi sends UART CMD -> VirtualEsp32 unlocks servo
+        now_iso = datetime.now(UTC).isoformat()
+        await b.gw.on_message("locker/node/cmd", {"request_id": "web-1", "cmd": "unlock", "door": "c1_out", "ttl_s": 60, "ts": now_iso})
+        await b.step_async(now=1.2)
+        assert b.sim.locks[0] is False
+        assert any(t == "locker/node/ack" and p.get("request_id") == "web-1" and p.get("state") == "unlocked" for t, p in sent)
+
+        # 3. User in TUI toggles reed switch (opens c1_out), adds +500 g load cell weight, closes c1_out -> auto-relocks
+        b.toggle_reed(0)
+        b.adjust_weight(0, 500)
+        b.toggle_reed(0)
+        await b.step_async(now=2.5)
+        assert b.sim.locks[0] is True
+        doors_sent = [p for t, p in sent if t == "locker/node/door"]
+        assert [p["closed"] for p in doors_sent] == [False, True]
+        tels = [p for t, p in sent if t == "locker/node/telemetry"]
+        assert tels[-1]["weight_g"]["1"] == 500 and tels[-1]["locks"]["c1_out"] == "locked"
+    try:
+        asyncio.run(go())
+    finally:
+        b.close()
+
+
