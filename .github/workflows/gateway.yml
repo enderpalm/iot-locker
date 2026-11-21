@@ -30,10 +30,23 @@ jobs:
       - name: Run Gateway unit test suite
         run: uv run pytest -q
 
-      - name: Update gateway-release tag on clean Gateway push
+      - name: Package slim runtime bundle & publish release
         if: github.event_name == 'push' && (github.ref == 'refs/heads/Gateway' || startsWith(github.ref, 'refs/tags/gateway-v'))
         run: |
+          mkdir -p /tmp/bundle/scripts
+          cp gateway.py node.py hardware.py pyproject.toml uv.lock .env.example deploy-pull.sh tools.sh /tmp/bundle/
+          cp scripts/download_models.py scripts/tui.py /tmp/bundle/scripts/
+          echo "${GITHUB_SHA}" > /tmp/bundle/.version
+          tar -czf /tmp/gateway-runtime.tar.gz -C /tmp/bundle .
+
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag -fa gateway-release -m "Verified Gateway release ${GITHUB_SHA::7}"
           git push origin refs/tags/gateway-release --force
+
+          gh release delete gateway-release --yes 2>/dev/null || true
+          gh release create gateway-release /tmp/gateway-runtime.tar.gz \
+            --title "Gateway Runtime (${GITHUB_SHA::7})" \
+            --notes "Verified slim runtime bundle for Raspberry Pi Gateway (${GITHUB_SHA})"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

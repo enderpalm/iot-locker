@@ -31,7 +31,8 @@ grep -qs 'include-system-site-packages = true' .venv/pyvenv.cfg 2>/dev/null || {
   rm -rf .venv
   "$UV" venv --system-site-packages --python /usr/bin/python3
 }
-"$UV" sync
+"$UV" sync --no-dev
+"$UV" run python scripts/download_models.py
 
 sudo tee /etc/systemd/system/vault-gateway.service >/dev/null <<UNIT
 [Unit]
