@@ -138,14 +138,22 @@ def _analyze_frame(image_b64: str) -> tuple[list[float] | None, float | None, st
     norm = float(np.linalg.norm(feat))
     emb = (feat / norm if norm > 0 else feat).tolist()
 
-    cx, cy, half = x + fw / 2.0, y + fh / 2.0, max(fw, fh) * 0.75
-    crop = bgr[max(0, int(cy - half)):min(h, int(cy + half)), max(0, int(cx - half)):min(w, int(cx + half))]
-    ok_jpg, buf = cv2.imencode(".jpg", cv2.resize(crop, (256, 256)), [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+    max_dim = max(fw, fh)
+    crop_size = max(1, int(max_dim * 1.5))
+    x0, y0 = int(x + fw / 2.0 - crop_size / 2.0), int(y + fh / 2.0 - crop_size / 2.0)
+    cx1, cy1, cx2, cy2 = max(0, x0), max(0, y0), min(w, x0 + crop_size), min(h, y0 + crop_size)
+    sub = bgr[cy1:cy2, cx1:cx2]
+    crop = cv2.copyMakeBorder(
+        sub, max(0, -y0), max(0, (y0 + crop_size) - h), max(0, -x0), max(0, (x0 + crop_size) - w),
+        cv2.BORDER_REFLECT_101,
+    )
+    ok_jpg, buf = cv2.imencode(".jpg", cv2.resize(crop, (256, 256), interpolation=cv2.INTER_AREA), [int(cv2.IMWRITE_JPEG_QUALITY), 90])
     crop_b64 = base64.b64encode(buf.tobytes()).decode() if ok_jpg else image_b64
 
     live_score = None
     if _M.antispoof is not None:
-        rgb = cv2.cvtColor(cv2.resize(crop, (128, 128)), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        interp = cv2.INTER_LANCZOS4 if 128 > crop.shape[0] else cv2.INTER_AREA
+        rgb = cv2.cvtColor(cv2.resize(crop, (128, 128), interpolation=interp), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
         logits = _M.antispoof.run(None, {_M.antispoof.get_inputs()[0].name: np.transpose(rgb, (2, 0, 1))[None, ...]})[0][0]
         ex = np.exp(logits - np.max(logits))
         live_score = round(float((ex / np.sum(ex))[0]), 4)
