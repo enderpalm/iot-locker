@@ -311,3 +311,29 @@ def test_tui_frontend_client_controls_live_gateway_service(tmp_path, monkeypatch
         sim.close()
 
 
+def test_grab_frame_times_out_cleanly_on_hung_camera(monkeypatch):
+    """A hung Picamera2 capture must time out and return None instead of wedging the gateway."""
+    monkeypatch.setattr(gateway, "FAKE_EMBED", False)
+    monkeypatch.setattr(hardware, "CAMERA", "picamera2")
+    closed = []
+
+    def fake_open():
+        return (lambda: time.sleep(1.0)), (lambda: closed.append(True))
+
+    monkeypatch.setattr(hardware, "open_camera", fake_open)
+    gw = gateway.Gateway()
+    res = asyncio.run(gw.grab_frame(timeout_s=0.05))
+    assert res is None and gw.camera_ok is False and closed == [True]
+
+
+def test_camera_rotate_90_transposes_dimensions():
+    import cv2, numpy as np
+    img = np.zeros((40, 80, 3), dtype=np.uint8)
+    ok, buf = cv2.imencode(".jpg", img)
+    assert ok
+    rot = hardware._rotate_jpeg(buf.tobytes(), 90)
+    out = cv2.imdecode(np.frombuffer(rot, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert out.shape[:2] == (80, 40)
+    assert hardware._rotate_jpeg(buf.tobytes(), 0) == buf.tobytes()
+
+

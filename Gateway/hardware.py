@@ -14,7 +14,8 @@ PIR_PIN, PIR_HOLD_S = e("PIR_PIN", ""), float(e("PIR_HOLD_S", "5"))
 LIGHT_I2C_ADDR, LIGHT_EVERY_S, LUX_DARK = e("LIGHT_I2C_ADDR", ""), float(e("LIGHT_EVERY_S", "5")), float(e("LUX_DARK", "50"))
 MOTION_CONFIRM_S, MOTION_WINDOW_S = float(e("MOTION_CONFIRM_S", "3")), float(e("MOTION_WINDOW_S", "10"))
 MOTION_ALERT_COOLDOWN_S = float(e("MOTION_ALERT_COOLDOWN_S", "300"))
-CAMERA, MATRIX_SPI, MATRIX_BRIGHTNESS = e("CAMERA", ""), e("MATRIX_SPI", ""), int(e("MATRIX_BRIGHTNESS", "3"))
+CAMERA, CAMERA_ROTATE = e("CAMERA", ""), int(e("CAMERA_ROTATE", "0"))
+MATRIX_SPI, MATRIX_BRIGHTNESS = e("MATRIX_SPI", ""), int(e("MATRIX_BRIGHTNESS", "3"))
 TICK_S = 0.2
 
 log = logging.getLogger("hardware")
@@ -104,19 +105,45 @@ def open_light():
     return read
 
 
+def _rotate_jpeg(jpg: bytes, deg: int) -> bytes:
+    if deg not in (90, 180, 270):
+        return jpg
+    import cv2, numpy as np
+    img = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        return jpg
+    code = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}[deg]
+    ok, buf = cv2.imencode(".jpg", cv2.rotate(img, code), [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+    return buf.tobytes() if ok else jpg
+
+
 def open_camera():
-    b64 = lambda jpg: base64.b64encode(jpg).decode()
+    b64 = lambda jpg: base64.b64encode(_rotate_jpeg(jpg, CAMERA_ROTATE)).decode()
     if CAMERA == "picamera2":
         from picamera2 import Picamera2
         cam = Picamera2()
         cam.configure(cam.create_still_configuration(main={"size": (1280, 720)}))
         cam.start()
+        time.sleep(0.3)                     # let AE/AWB settle before AF & first frame
+        try:
+            cam.set_controls({"AfMode": 1, "AfSpeed": 1})
+            cam.autofocus_cycle()           # actively focus IMX708 before first shot
+            cam.set_controls({"AfMode": 2, "AfSpeed": 1})
+        except Exception:
+            pass                            # fixed-focus camera modules have no AF
 
         def grab():
             buf = io.BytesIO()
             cam.capture_file(buf, format="jpeg")
             return b64(buf.getvalue())
-        return grab, cam.close
+
+        def close():
+            for fn in (cam.stop, cam.close):
+                try:
+                    fn()
+                except Exception:
+                    pass
+        return grab, close
     if CAMERA == "usb":
         import cv2
         cap = cv2.VideoCapture(0)

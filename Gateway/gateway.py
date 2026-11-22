@@ -21,6 +21,7 @@ LIVENESS_URL, LIVENESS_TOKEN = e("LIVENESS_URL", ""), e("LIVENESS_TOKEN", "")
 LIVENESS_TIMEOUT_S = float(e("LIVENESS_TIMEOUT_S", "3.0"))
 LIVE_PASS, LIVE_FAIL, SPOOF_REAL = float(e("LIVE_PASS", "0.8")), float(e("LIVE_FAIL", "0.3")), float(e("SPOOF_REAL", "0.5"))
 MATCH_THRESHOLD = float(e("MATCH_THRESHOLD", "0.363"))
+BRIGHT_MIN, SHARP_MIN = float(e("BRIGHT_MIN", "30")), float(e("SHARP_MIN", "25"))
 MAX_ATTEMPTS, PAUSE_S = int(e("MAX_ATTEMPTS", "3")), float(e("PAUSE_S", "30"))
 EMBEDDINGS_FILE, MODELS_DIR = Path(e("EMBEDDINGS_FILE", "embeddings.json")), Path(e("MODELS_DIR", "models"))
 MODEL_TAG, FW_VERSION = e("MODEL_TAG", "yunet-2023mar+sface-2021dec+minifas-1"), e("GATEWAY_FW", "0.2.0")
@@ -125,9 +126,12 @@ def _analyze_frame(image_b64: str) -> tuple[list[float] | None, float | None, st
     if roi.size == 0:
         return None, None, None, "look at the camera"
     gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-    if float(gray.mean()) < 30.0:
+    luma, sharp = float(gray.mean()), float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    if luma < BRIGHT_MIN:
+        log.info("face rejected: too dark (box=%dx%d luma=%.1f<%.0f sharp=%.1f)", fw, fh, luma, BRIGHT_MIN, sharp)
         return None, None, None, "too dark"
-    if float(cv2.Laplacian(gray, cv2.CV_64F).var()) < 40.0:
+    if sharp < SHARP_MIN:
+        log.info("face rejected: hold still (box=%dx%d luma=%.1f sharp=%.1f<%.0f)", fw, fh, luma, sharp, SHARP_MIN)
         return None, None, None, "hold still"
 
     feat = _M.recognizer.feature(_M.recognizer.alignCrop(bgr, face)).flatten()
@@ -330,20 +334,36 @@ class Gateway:
         self.save()
         await self.progress(m, "done", stored=len(self.known[m["user_id"]]))
 
-    async def grab_frame(self) -> str | None:
+    async def grab_frame(self, timeout_s: float = 5.0) -> str | None:
         from hardware import CAMERA, open_camera
         async with self.cam_lock:
             if self.cam is not None:
-                return await asyncio.to_thread(self.cam[0])
+                try:
+                    return await asyncio.wait_for(asyncio.to_thread(self.cam[0]), timeout=timeout_s)
+                except Exception as err:
+                    self.camera_ok = False
+                    self.emit_log(f"Camera capture failed ({type(err).__name__}: {err}) — check CSI ribbon")
+                    return None
             if FAKE_EMBED and not CAMERA:
                 return "fake_frame"
             if not CAMERA:
                 return None
-            grab, close = await asyncio.to_thread(open_camera)
+            close = None
             try:
-                return await asyncio.to_thread(grab)
+                grab, close = await asyncio.wait_for(asyncio.to_thread(open_camera), timeout=timeout_s)
+                frame = await asyncio.wait_for(asyncio.to_thread(grab), timeout=timeout_s)
+                self.camera_ok = True
+                return frame
+            except Exception as err:
+                self.camera_ok = False
+                self.emit_log(f"Camera capture failed ({type(err).__name__}: {err}) — check CSI ribbon")
+                return None
             finally:
-                close()
+                if close:
+                    try:
+                        await asyncio.wait_for(asyncio.to_thread(close), timeout=2.0)
+                    except Exception:
+                        pass
 
     async def enroll_capture(self, m: dict, grab_fn=None):
         if self.capturing or self.attempt_no > 0:
@@ -586,12 +606,13 @@ class Gateway:
                 await writer.drain()
                 while raw := await reader.readline():
                     try:
-                        res = await self.control(json.loads(raw))
+                        res = await asyncio.wait_for(self.control(json.loads(raw)), timeout=10.0)
                         writer.write((json.dumps({"type": "reply", "data": res}) + "\n").encode())
                         writer.write((json.dumps({"type": "state", "data": self.snapshot()}) + "\n").encode())
                         await writer.drain()
                     except Exception as err:
-                        writer.write((json.dumps({"type": "log", "line": f"[err] {err}"}) + "\n").encode())
+                        self.emit_log(f"[err] control command failed: {type(err).__name__}: {err}")
+                        writer.write((json.dumps({"type": "state", "data": self.snapshot()}) + "\n").encode())
                         await writer.drain()
             except (ConnectionError, asyncio.IncompleteReadError):
                 pass
