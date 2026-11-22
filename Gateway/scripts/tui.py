@@ -1,8 +1,8 @@
-"""End-to-end SSH TUI for Raspberry Pi Gateway + Virtual ESP32 over real UART (pty) + Live Cloud MQTT.
+"""Textual end-to-end SSH TUI for Raspberry Pi Gateway + Virtual ESP32 over UART (pty) + Cloud/Local MQTT.
 Run on the Pi (stop the background service first so both don't share client ID `gateway`):
   sudo systemctl stop vault-gateway
-  uv run --env-file .env python scripts/tui.py"""
-import asyncio, curses, os, sys, threading, time
+  cd ~/gateway && uv run --env-file .env python scripts/tui.py"""
+import asyncio, logging, os, sys, threading, time
 from collections import deque
 from pathlib import Path
 
@@ -13,13 +13,16 @@ MATRIX_CYCLE = ("face", "slot_1", "slot_2", "check", "cross", "clear")
 
 
 class Bench:
-    def __init__(self):
-        self.logs: deque[str] = deque(maxlen=40)
+    """Hardware + Virtual ESP32 (UART pty) + MQTT controller shared by tests and the Textual UI."""
+
+    def __init__(self, on_log=None):
+        self.logs: deque[str] = deque(maxlen=200)
+        self._on_log = on_log
         self.gw = gateway.Gateway()
         self.pir = self.light = self.imu = self.matrix = self.cam = self.link = None
         self.sim: node.VirtualEsp32 | None = None
         self.lux: float | None = None
-        self.pir_raw = self.present = self.shake = self.auto_face = self.mqtt_up = False
+        self.pir_raw = self.present = self.shake = self.auto_face = False
         self.last_seen, self.tilt_deg = -1e9, None
         self.pir_active_hist: deque[tuple[float, float]] = deque()
         self.dark_alerted, self.last_dark_alert, self._prev_poll = False, -1e9, time.monotonic()
@@ -30,10 +33,12 @@ class Bench:
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def log(self, msg: str):
-        self.logs.appendleft(f"[{time.strftime('%H:%M:%S')}] {msg}")
+        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+        self.logs.appendleft(line)
+        if self._on_log:
+            self._on_log(line)
 
     def init_virtual_esp32(self):
-        """Spawn VirtualEsp32 connected to SerialLink over a real OS pty pair (COBS + CRC16 UART frames)."""
         self.sim, self.link = node.open_virtual_esp32(start_threads=False)
         for _ in range(15):
             self.sim.tick()
@@ -69,7 +74,7 @@ class Bench:
         cfg = node.NODE_SERIAL_PORT or node.NODE_I2C_ADDR
         if not cfg or cfg in ("fake", "sim", "pty"):
             self.init_virtual_esp32()
-            self.log(f"ESP32 (Virtual UART over pty {self.link.port.name}): READY (fw={self.link.fw})")
+            self.log(f"ESP32 (Virtual UART pty {self.link.port.name}): READY (fw={self.link.fw})")
         else:
             try:
                 self.link = node.open_node()
@@ -82,19 +87,16 @@ class Bench:
         if self.matrix:
             self.matrix.show("face", hold_s=5.0)
         models_ok = gateway.load_face_models()
-        self.log(f"ONNX Face Models ({gateway.MODELS_DIR}): {'LOADED' if models_ok else 'missing'}")
-
+        self.log(f"ONNX Models: {'LOADED (YuNet+SFace+MiniFAS)' if models_ok else 'missing'}")
         if start_mqtt and gateway.MQTT_HOST and gateway.MQTT_HOST != "broker.example.com":
             threading.Thread(target=self._mqtt_thread, daemon=True, name="tui-mqtt").start()
 
     def _mqtt_thread(self):
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
-        orig_pub = self.gw.pub
-        orig_on_msg = self.gw.on_message
+        orig_pub, orig_on_msg = self.gw.pub, self.gw.on_message
 
         async def wrapped_pub(topic: str, payload: dict, retain=False, qos=1):
-            self.mqtt_up = True
             if not topic.endswith("/telemetry") and not topic.endswith("/light"):
                 self.log(f"MQTT TX -> {topic}: {payload}")
             await orig_pub(topic, payload, retain=retain, qos=qos)
@@ -103,8 +105,7 @@ class Bench:
             self.log(f"MQTT RX <- {topic}: {m}")
             await orig_on_msg(topic, m)
 
-        self.gw.pub = wrapped_pub
-        self.gw.on_message = wrapped_on_msg
+        self.gw.pub, self.gw.on_message = wrapped_pub, wrapped_on_msg
 
         async def runner():
             await asyncio.gather(self.gw.run(), self._node_bg_loop())
@@ -185,16 +186,12 @@ class Bench:
             try:
                 self.node_snap = self.link.read(now)
                 self.node_err = None
-                while getattr(self.link, "events", None):
-                    kind, p = self.link.events.popleft()
-                    self.log(f"UART RX [{kind}]: {p}")
             except Exception as err:
                 self.node_err = str(err)
 
     def toggle_reed(self, idx: int):
-        """Toggle virtual ESP32 reed switch (open/close door `idx`) over UART."""
         if not self.sim:
-            return self.log("Reed switch simulation requires virtual ESP32 (NODE_SERIAL_PORT=sim/fake)")
+            return self.log("Reed toggle requires virtual ESP32")
         new_closed = not self.sim.doors[idx]
         self.sim.set_door(idx, new_closed)
         self.sim.tick()
@@ -203,33 +200,30 @@ class Bench:
         self.log(f"ESP32 Reed [{node.DOORS[idx]}] -> {'CLOSED' if new_closed else 'OPEN'}")
 
     def adjust_weight(self, slot: int, delta_g: int):
-        """Change virtual ESP32 raw load cell reading for `slot` (0 or 1) by `delta_g` grams."""
         if not self.sim:
-            return self.log("Load cell simulation requires virtual ESP32")
+            return self.log("Weight simulation requires virtual ESP32")
         self.sim.set_weight(slot, max(0, self.sim.weights[slot] + delta_g))
         self.sim.tick()
         if self.link:
             self.link.step()
-        self.log(f"ESP32 Load Cell [Slot {slot + 1}] raw={self.sim.weights[slot]}g tare={self.sim.tare_g[slot]}g -> net={self.sim.net_weight(slot)}g")
+        self.log(f"Slot {slot+1} raw={self.sim.weights[slot]}g tare={self.sim.tare_g[slot]}g -> net={self.sim.net_weight(slot)}g")
 
     def adjust_tare(self, slot: int, delta_g: int):
-        """Change virtual ESP32 tare offset for `slot` (0 or 1) by `delta_g` grams."""
         if not self.sim:
             return self.log("Tare simulation requires virtual ESP32")
         self.sim.set_tare(slot, self.sim.tare_g[slot] + delta_g)
         self.sim.tick()
         if self.link:
             self.link.step()
-        self.log(f"ESP32 Tare [Slot {slot + 1}] tare={self.sim.tare_g[slot]}g (raw={self.sim.weights[slot]}g -> net={self.sim.net_weight(slot)}g)")
+        self.log(f"Slot {slot+1} tare={self.sim.tare_g[slot]}g (raw={self.sim.weights[slot]}g -> net={self.sim.net_weight(slot)}g)")
 
     def toggle_door_lock(self, idx: int):
-        """Send UART CMD unlock/lock from Pi to ESP32 for door `idx`."""
         if not self.link:
             return self.log("No ESP32 link configured")
         door = node.DOORS[idx]
         cur_lock = (self.node_snap or {}).get("locks", {}).get(door, "locked")
         res = self.link.unlock(door, 60) if cur_lock == "locked" else self.link.lock(door)
-        self.log(f"Pi -> ESP32 UART CMD ({door}): {res}")
+        self.log(f"UART CMD ({door}): {res}")
 
     def ensure_cam(self) -> bool:
         if self.cam is not None:
@@ -238,7 +232,7 @@ class Bench:
             if gateway.FAKE_EMBED:
                 self.cam = (lambda: "fake_frame", lambda: None)
                 return True
-            self.log("CAMERA is empty (set CAMERA=picamera2 or press 'm' for FAKE_EMBED)")
+            self.log("CAMERA is empty")
             return False
         try:
             self.cam = hardware.open_camera()
@@ -261,8 +255,8 @@ class Bench:
             emb, live_score, _crop, hint = gateway._analyze_frame(frame)
             dt_ms = int((time.monotonic() - t0) * 1000)
             if emb is None:
-                self.last_ai = {"status": f"rejected ({hint})", "hint": hint, "latency_ms": dt_ms}
-                self.log(f"Face check: {hint} ({dt_ms} ms)")
+                self.last_ai = {"status": f"rejected ({hint})", "latency_ms": dt_ms}
+                self.log(f"AI Face: {hint} ({dt_ms} ms)")
                 if self.matrix:
                     self.matrix.show("cross", hold_s=1.5)
                 return
@@ -273,8 +267,8 @@ class Bench:
                 known[uid] = known[uid][-5:]
                 gateway.save_known(known)
                 self.gw.known = known
-                self.last_ai = {"status": f"ENROLLED user {uid} ({len(known[uid])} samples)", "live": live_score, "latency_ms": dt_ms}
-                self.log(f"Enrolled user {uid} (samples={len(known[uid])}, live={live_score}, {dt_ms} ms)")
+                self.last_ai = {"status": f"ENROLLED user {uid} ({len(known[uid])}x)", "live": live_score, "latency_ms": dt_ms}
+                self.log(f"AI Enrolled user {uid} (samples={len(known[uid])}, live={live_score}, {dt_ms} ms)")
                 if self.matrix:
                     self.matrix.show("check", hold_s=2.0)
                 return
@@ -284,10 +278,9 @@ class Bench:
             band = gateway.liveness_band(live_score)
             self.last_ai = {
                 "status": "MATCH" if (match and band == "pass") else ("SPOOF/UNCERTAIN" if match else "NO MATCH"),
-                "best_uid": best, "score": score, "match": match, "compared": compared,
-                "live": live_score, "band": band, "latency_ms": dt_ms,
+                "best_uid": best, "score": score, "live": live_score, "band": band, "latency_ms": dt_ms,
             }
-            self.log(f"Face: best=user {best} cosine={score:.3f} match={match} live={live_score} ({band}) [{dt_ms} ms]")
+            self.log(f"AI Face: best=u{best} cos={score:.3f} match={match} live={live_score} ({band}) [{dt_ms} ms]")
             if self.matrix:
                 self.matrix.show("slot_1" if (match and band == "pass") else "cross", hold_s=2.0)
         except Exception as err:
@@ -299,7 +292,7 @@ class Bench:
         icon = MATRIX_CYCLE[self.matrix_idx % len(MATRIX_CYCLE)]
         self.matrix_idx += 1
         self.matrix.show(icon, hold_s=5.0)
-        self.log(f"MAX7219 matrix -> icon '{icon}'")
+        self.log(f"MAX7219 -> '{icon}'")
 
     def close(self):
         if self.cam:
@@ -308,114 +301,195 @@ class Bench:
             self.sim.close()
 
 
-def draw(stdscr, b: Bench):
-    curses.curs_set(0); stdscr.nodelay(True); stdscr.timeout(150)
-    curses.start_color(); curses.use_default_colors()
-    for i, c in ((1, curses.COLOR_GREEN), (2, curses.COLOR_YELLOW), (3, curses.COLOR_RED), (4, curses.COLOR_CYAN)):
-        curses.init_pair(i, c, -1)
+def run_textual():
+    from textual.app import App, ComposeResult
+    from textual.containers import Horizontal, Vertical
+    from textual.widgets import Button, Footer, Header, RichLog, Static
 
-    b.init_hardware(start_mqtt=True)
-    last_poll = 0.0
+    # Silence stdlib stdout logging so it never corrupts the Textual screen; route logs into the RichLog widget
+    class _GuiLogHandler(logging.Handler):
+        def __init__(self, cb):
+            super().__init__()
+            self.cb = cb
+        def emit(self, record):
+            self.cb(f"[dim]{record.name}:[/dim] {record.getMessage()}")
 
-    while True:
-        now = time.monotonic()
-        if now - last_poll >= 0.2:
+    class LockerTui(App):
+        TITLE = "Anti-Fanum Tax Vault — End-to-End Pi + UART ESP32 + MQTT Console"
+        CSS = """
+        Screen { layout: vertical; }
+        #top { height: auto; max-height: 15; }
+        .box { border: round $accent; padding: 0 1; height: auto; }
+        #pi-box { width: 1fr; }
+        #esp-box { width: 1fr; }
+        #mat-box { width: 22; content-align: center middle; }
+        #controls { height: auto; padding: 0 1; border: round $secondary; }
+        .btn-row { height: auto; margin-bottom: 0; }
+        Button { min-width: 10; height: 1; margin: 0 1 0 0; border: none; padding: 0 1; }
+        #log-box { height: 1fr; border: round $primary; }
+        """
+        BINDINGS = [
+            ("1", "reed(0)", "Reed c1_out"), ("2", "reed(1)", "Reed c1_in"),
+            ("3", "reed(2)", "Reed c2_out"), ("4", "reed(3)", "Reed c2_in"),
+            ("w", "w(0, 250)", "S1+250g"), ("s", "w(0, -250)", "S1-250g"),
+            ("e", "tare(0, 50)", "S1T+50"), ("d", "tare(0, -50)", "S1T-50"),
+            ("o", "w(1, 250)", "S2+250g"), ("k", "w(1, -250)", "S2-250g"),
+            ("i", "tare(1, 50)", "S2T+50"), ("j", "tare(1, -50)", "S2T-50"),
+            ("t", "uart_tare", "UART Tare"), ("f", "face", "Face"),
+            ("n", "enroll", "Enroll"), ("a", "auto_face", "AutoFace"),
+            ("c", "calib_imu", "CalibIMU"), ("l", "matrix", "Matrix"),
+            ("q", "quit", "Quit"),
+        ]
+
+        def __init__(self):
+            super().__init__()
+            self.bench = Bench(on_log=self._push_log)
+
+        def compose(self) -> ComposeResult:
+            yield Header(show_clock=True)
+            with Horizontal(id="top"):
+                yield Static("Starting Pi sensors...", id="pi-box", classes="box")
+                yield Static("Starting Virtual ESP32...", id="esp-box", classes="box")
+                yield Static("", id="mat-box", classes="box")
+            with Vertical(id="controls"):
+                with Horizontal(classes="btn-row"):
+                    yield Button("[1] c1_out", id="reed-0", variant="primary")
+                    yield Button("[2] c1_in", id="reed-1", variant="primary")
+                    yield Button("[3] c2_out", id="reed-2", variant="primary")
+                    yield Button("[4] c2_in", id="reed-3", variant="primary")
+                    yield Button("Unlock 1", id="lock-0", variant="warning")
+                    yield Button("Unlock 2", id="lock-1", variant="warning")
+                    yield Button("Unlock 3", id="lock-2", variant="warning")
+                    yield Button("Unlock 4", id="lock-3", variant="warning")
+                with Horizontal(classes="btn-row"):
+                    yield Button("S1 +250g", id="w-0-250", variant="success")
+                    yield Button("S1 -250g", id="w-0--250")
+                    yield Button("S1 Tare+50", id="t-0-50")
+                    yield Button("S1 Tare-50", id="t-0--50")
+                    yield Button("S2 +250g", id="w-1-250", variant="success")
+                    yield Button("S2 -250g", id="w-1--250")
+                    yield Button("S2 Tare+50", id="t-1-50")
+                    yield Button("S2 Tare-50", id="t-1--50")
+                    yield Button("UART Tare", id="uart-tare", variant="warning")
+                with Horizontal(classes="btn-row"):
+                    yield Button("[f] Face Try", id="ai-face", variant="success")
+                    yield Button("[n] Enroll", id="ai-enroll", variant="primary")
+                    yield Button("UID-", id="uid-dec")
+                    yield Button("UID+", id="uid-inc")
+                    yield Button("[a] AutoFace", id="ai-auto")
+                    yield Button("[c] Calib IMU", id="imu-cal")
+                    yield Button("[l] Matrix", id="mat-cyc")
+                    yield Button("Clear Log", id="log-clr")
+            yield RichLog(id="log-box", highlight=True, markup=True, wrap=True, max_lines=300)
+            yield Footer()
+
+        def _push_log(self, text: str):
+            try:
+                log_w = self.query_one("#log-box", RichLog)
+                if threading.current_thread() is threading.main_thread():
+                    log_w.write(text)
+                else:
+                    self.call_from_thread(log_w.write, text)
+            except Exception:
+                pass
+
+        def on_mount(self):
+            root_log = logging.getLogger()
+            root_log.handlers.clear()
+            root_log.setLevel(logging.INFO)
+            root_log.addHandler(_GuiLogHandler(self._push_log))
+            self.bench.init_hardware(start_mqtt=True)
+            self.set_interval(0.25, self._tick_ui)
+
+        def _tick_ui(self):
+            b = self.bench
             b.poll_sensors()
-            last_poll = now
             if b.auto_face:
-                b.run_face_once(enroll=False)
+                threading.Thread(target=b.run_face_once, kwargs={"enroll": False}, daemon=True).start()
 
-        ch = stdscr.getch()
-        if ch in (ord("q"), ord("Q")):
-            b.close()
-            break
-        elif ch in (ord("1"), ord("2"), ord("3"), ord("4")):
-            b.toggle_reed(ch - ord("1"))
-        elif ch in (ord("!"), ord("@"), ord("#"), ord("$")):
-            b.toggle_door_lock({"!": 0, "@": 1, "#": 2, "$": 3}[chr(ch)])
-        elif ch == ord("w"): b.adjust_weight(0, 250)
-        elif ch == ord("s"): b.adjust_weight(0, -250)
-        elif ch == ord("e"): b.adjust_tare(0, 50)
-        elif ch == ord("d"): b.adjust_tare(0, -50)
-        elif ch == ord("o"): b.adjust_weight(1, 250)
-        elif ch == ord("k"): b.adjust_weight(1, -250)
-        elif ch == ord("i"): b.adjust_tare(1, 50)
-        elif ch == ord("j"): b.adjust_tare(1, -50)
-        elif ch == ord("t"):
-            if b.link and hasattr(b.link, "tare"):
-                b.log(f"Tare over UART (zero net weight): slot1={b.link.tare(0)}, slot2={b.link.tare(1)}")
-        elif ch == ord("c"):
-            b.log(f"Calibrated IMU: {b.imu.calibrate()}" if b.imu else "MPU6050 not active")
-        elif ch == ord("l"): b.cycle_matrix()
-        elif ch == ord("f"): b.run_face_once(enroll=False)
-        elif ch == ord("a"):
-            b.auto_face = not b.auto_face
-            b.log(f"Auto-face: {'ON' if b.auto_face else 'OFF'}")
-        elif ch == ord("n"): b.run_face_once(enroll=True)
-        elif ch in (ord("+"), ord("=")): b.enroll_uid += 1; b.log(f"Enroll user_id = {b.enroll_uid}")
-        elif ch == ord("-"): b.enroll_uid = max(1, b.enroll_uid - 1); b.log(f"Enroll user_id = {b.enroll_uid}")
-        elif ch == ord("x"): gateway.save_known({}); b.gw.known = {}; b.log("Cleared embeddings.json")
-        elif ch == ord("m"): gateway.FAKE_EMBED = not gateway.FAKE_EMBED; b.log(f"FAKE_EMBED = {gateway.FAKE_EMBED}")
+            mqtt_st = f"[green]CONNECTED ({gateway.MQTT_HOST})[/green]" if b.gw.client else f"[yellow]CONNECTING ({gateway.MQTT_HOST})[/yellow]"
+            pir_st = f"[green]HIGH (PRESENT)[/green]" if b.present else "[dim]LOW (idle)[/dim]"
+            lux_st = f"{b.lux:6.1f} lux ({'[yellow]DARK[/yellow]' if b.lux < hardware.LUX_DARK else '[green]BRIGHT[/green]'})" if b.lux is not None else "OFF"
+            imu_st = (f"[red]TILT={b.tilt_deg:.1f}° SHAKE={b.shake}[/red]"
+                      if ((b.tilt_deg or 0) >= node.TILT_ALERT_DEG or b.shake)
+                      else f"[green]tilt={b.tilt_deg:.1f}° shake={b.shake}[/green]") if b.tilt_deg is not None else "OFF"
+            known = gateway.load_known()
+            ai = b.last_ai
+            pi_txt = (
+                f"[bold]Pi Gateway & AI[/bold]  MQTT: {mqtt_st}\n"
+                f"PIR (GPIO {hardware.PIR_PIN or '-'}): {pir_st}  |  BH1750: {lux_st}\n"
+                f"MPU6050: {imu_st}\n"
+                f"Waiting owners (from Web): [cyan]{sorted(b.gw.waiting)}[/cyan]  |  Enrolled: {sorted(known.keys())} (target UID={b.enroll_uid})\n"
+                f"AI ({hardware.CAMERA or 'off'}, auto={b.auto_face}): [bold]{ai.get('status')}[/bold] "
+                f"cos={ai.get('score', '-')} live={ai.get('live', '-')} ({ai.get('band', '-')}) [{ai.get('latency_ms', 0)}ms]"
+            )
+            self.query_one("#pi-box", Static).update(pi_txt)
 
-        stdscr.erase()
-        max_y, max_x = stdscr.getmaxyx()
+            uart_dev = getattr(getattr(b.link, "port", None), "name", "pty")
+            if b.node_snap:
+                w, d, lk = b.node_snap.get("weight_g", {}), b.node_snap.get("doors", {}), b.node_snap.get("locks", {})
+                rw = getattr(b.sim, "weights", [0, 0]) if b.sim else [w.get("1", 0), w.get("2", 0)]
+                tw = getattr(b.sim, "tare_g", [0, 0]) if b.sim else [0, 0]
+                lines = [
+                    f"[bold]ESP32 over UART ({uart_dev}, fw={getattr(b.link, 'fw', '?')})[/bold]",
+                    f"Slot 1: raw={rw[0]:4}g  tare={tw[0]:4}g -> [bold cyan]net={w.get('1', 0):4}g[/bold cyan]",
+                    f"Slot 2: raw={rw[1]:4}g  tare={tw[1]:4}g -> [bold cyan]net={w.get('2', 0):4}g[/bold cyan]",
+                ]
+                door_row = []
+                for i, dn in enumerate(node.DOORS):
+                    c = "CLOSED" if d.get(dn, True) else "[yellow]OPEN[/yellow]"
+                    l = "[green]LOCK[/green]" if lk.get(dn) == "locked" else "[red]UNLOCK[/red]"
+                    door_row.append(f"[{i+1}]{dn}:{c}/{l}")
+                lines.append("  ".join(door_row[:2]))
+                lines.append("  ".join(door_row[2:]))
+                esp_txt = "\n".join(lines)
+            else:
+                esp_txt = f"[bold]ESP32 UART ({uart_dev})[/bold]\n[yellow]Waiting for STATE frame...[/yellow]"
+            self.query_one("#esp-box", Static).update(esp_txt)
 
-        def put(y, x, s, attr=0):
-            if 0 <= y < max_y and 0 <= x < max_x:
-                stdscr.addstr(y, x, s[: max(0, max_x - x - 1)], attr)
+            icon = b.matrix.current if b.matrix else "clear"
+            color = "red" if icon == "cross" else "green"
+            grid = [f"[bold]MAX7219 ({icon})[/bold]"]
+            for rb in hardware.MATRIX_ICONS.get(icon, hardware.MATRIX_ICONS["clear"]):
+                grid.append(f"[{color}]" + "".join("██" if (rb >> (7 - bit)) & 1 else "··" for bit in range(8)) + f"[/{color}]")
+            self.query_one("#mat-box", Static).update("\n".join(grid))
 
-        mqtt_tag = f"CONNECTED ({gateway.MQTT_HOST})" if b.gw.client else f"OFFLINE ({gateway.MQTT_HOST})"
-        put(0, 0, f"=== Anti-Fanum Tax Vault: End-to-End Pi + UART ESP32 + Cloud TUI ===  MQTT: {mqtt_tag}",
-            curses.color_pair(1 if b.gw.client else 2) | curses.A_BOLD)
-        put(1, 0, "ESP32 Sim: [1-4] Reed c1_out..c2_in  [w/s] Slot1 Raw +-250g  [e/d] Slot1 Tare +-50g  [o/k] Slot2 Raw +-250g  [i/j] Slot2 Tare +-50g")
-        put(2, 0, "Actions:   [t] UART Tare=Raw  [!@#$] Unlock 1-4  [f] Face  [a] AutoFace  [n] Enroll [+/-] UID [x] Wipe [c] IMU [l] Matrix [q] Quit")
+        def on_button_pressed(self, ev: Button.Pressed):
+            bid = ev.button.id or ""
+            if bid.startswith("reed-"): self.action_reed(int(bid.split("-")[1]))
+            elif bid.startswith("lock-"): self.bench.toggle_door_lock(int(bid.split("-")[1]))
+            elif bid.startswith("w-"):
+                _, s, d = bid.split("-", 2); self.action_w(int(s), int(d))
+            elif bid.startswith("t-"):
+                _, s, d = bid.split("-", 2); self.action_tare(int(s), int(d))
+            elif bid == "uart-tare": self.action_uart_tare()
+            elif bid == "ai-face": self.action_face()
+            elif bid == "ai-enroll": self.action_enroll()
+            elif bid == "uid-inc": self.bench.enroll_uid += 1; self.bench.log(f"Enroll UID = {self.bench.enroll_uid}")
+            elif bid == "uid-dec": self.bench.enroll_uid = max(1, self.bench.enroll_uid - 1); self.bench.log(f"Enroll UID = {self.bench.enroll_uid}")
+            elif bid == "ai-auto": self.action_auto_face()
+            elif bid == "imu-cal": self.action_calib_imu()
+            elif bid == "mat-cyc": self.action_matrix()
+            elif bid == "log-clr": self.query_one("#log-box", RichLog).clear()
 
-        put(4, 0, "[ Pi Gateway Sensors & Matrix ]", curses.A_BOLD)
-        put(5, 2, f"PIR (GPIO {hardware.PIR_PIN or '-'}):    RAW={'1' if b.pir_raw else '0'}  PRESENT={b.present}",
-            curses.color_pair(1 if b.present else 2))
-        put(6, 2, f"BH1750 ({hardware.LIGHT_I2C_ADDR or '-'}):  {f'{b.lux:6.1f} lux' if b.lux is not None else 'OFF'}  "
-                  f"[{'DARK' if (b.lux or 999) < hardware.LUX_DARK else 'BRIGHT'}]",
-            curses.color_pair(2 if (b.lux or 999) < hardware.LUX_DARK else 1))
-        put(7, 2, f"MPU6050 ({node.IMU_I2C_ADDR or '-'}): {f'tilt={b.tilt_deg:4.1f} deg  shake={b.shake}' if b.tilt_deg is not None else 'OFF'}",
-            curses.color_pair(3 if ((b.tilt_deg or 0) >= node.TILT_ALERT_DEG or b.shake) else 1))
-        mat_icon = b.matrix.current if b.matrix else "off"
-        put(8, 2, f"MAX7219 ({hardware.MATRIX_SPI or '-'}): icon='{mat_icon}'  | Waiting parcel owners: {sorted(b.gw.waiting)}")
+        def action_reed(self, idx: int): self.bench.toggle_reed(idx)
+        def action_w(self, slot: int, delta: int): self.bench.adjust_weight(slot, delta)
+        def action_tare(self, slot: int, delta: int): self.bench.adjust_tare(slot, delta)
+        def action_uart_tare(self):
+            if self.bench.link and hasattr(self.bench.link, "tare"):
+                self.bench.log(f"UART TARE -> slot1={self.bench.link.tare(0)}, slot2={self.bench.link.tare(1)}")
+        def action_face(self): threading.Thread(target=self.bench.run_face_once, kwargs={"enroll": False}, daemon=True).start()
+        def action_enroll(self): threading.Thread(target=self.bench.run_face_once, kwargs={"enroll": True}, daemon=True).start()
+        def action_auto_face(self):
+            self.bench.auto_face = not self.bench.auto_face
+            self.bench.log(f"Auto-face: {'ON' if self.bench.auto_face else 'OFF'}")
+        def action_calib_imu(self):
+            self.bench.log(f"IMU calibrated: {self.bench.imu.calibrate()}" if self.bench.imu else "MPU6050 off")
+        def action_matrix(self): self.bench.cycle_matrix()
+        def on_unmount(self): self.bench.close()
 
-        if max_x >= 74:
-            put(4, 58, "[ 8x8 Matrix ]", curses.A_BOLD)
-            for r_i, rb in enumerate(hardware.MATRIX_ICONS.get(mat_icon, hardware.MATRIX_ICONS["clear"])):
-                put(5 + r_i, 58, "".join("██" if (rb >> (7 - bit)) & 1 else "··" for bit in range(8)),
-                    curses.color_pair(1 if mat_icon != "cross" else 3))
-
-        uart_name = getattr(getattr(b.link, "port", None), "name", "pty")
-        put(10, 0, f"[ ESP32 Node over UART COBS+CRC16 ({uart_name}, fw={getattr(b.link, 'fw', '?')}) ]", curses.A_BOLD)
-        if b.node_snap:
-            w, d, lk = b.node_snap.get("weight_g", {}), b.node_snap.get("doors", {}), b.node_snap.get("locks", {})
-            raw_w = getattr(b.sim, "weights", [0, 0]) if b.sim else [w.get("1", 0), w.get("2", 0)]
-            tare_w = getattr(b.sim, "tare_g", [0, 0]) if b.sim else [0, 0]
-            put(11, 2, f"Slot 1: raw={raw_w[0]:4}g  tare={tare_w[0]:4}g -> net={w.get('1', 0):4}g (sent to web)  |  "
-                       f"Slot 2: raw={raw_w[1]:4}g  tare={tare_w[1]:4}g -> net={w.get('2', 0):4}g")
-            for i, dn in enumerate(node.DOORS):
-                reed_s = "CLOSED" if d.get(dn, True) else "OPEN  "
-                servo_s = lk.get(dn, "locked").upper()
-                attr = curses.color_pair(1 if (d.get(dn, True) and servo_s == "LOCKED") else 2) | curses.A_BOLD
-                put(12, 2 + i * 24, f"[{i+1}]{dn}: {reed_s}/{servo_s}", attr)
-        else:
-            put(11, 2, f"Waiting for UART STATE frame... ({b.node_err or ''})", curses.color_pair(2))
-
-        known = gateway.load_known()
-        ai = b.last_ai
-        put(14, 0, f"[ AI Face Pipeline (Camera={hardware.CAMERA or 'off'}, FAKE_EMBED={gateway.FAKE_EMBED}) ]", curses.A_BOLD)
-        put(15, 2, f"Enrolled users: {sorted(known.keys())} | Target enroll user_id={b.enroll_uid} | Auto={b.auto_face} | "
-                   f"Last: {ai.get('status')} cos={ai.get('score', '-')} live={ai.get('live', '-')} [{ai.get('latency_ms', 0)} ms]")
-
-        put(17, 0, "[ Live UART & MQTT Event Log ]", curses.A_BOLD)
-        for idx, line in enumerate(b.logs):
-            if 18 + idx >= max_y:
-                break
-            put(18 + idx, 2, line)
-        stdscr.refresh()
+    LockerTui().run()
 
 
 if __name__ == "__main__":
-    curses.wrapper(lambda scr: draw(scr, Bench()))
+    run_textual()

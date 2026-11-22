@@ -285,7 +285,12 @@ class Gateway:
                 photos = (await h.get(m["url"])).raise_for_status().json()["photos"]
         except (httpx.HTTPError, ValueError, KeyError):
             return await self.progress(m, "failed", reason="fetch_failed")
-        embs = [v for p in photos if (v := await asyncio.to_thread(embed, p))]
+        embs = []
+        for p in photos:
+            if isinstance(p, str) and p.startswith("data:") and "," in p:
+                p = p.split(",", 1)[1]
+            if v := await asyncio.to_thread(embed, p):
+                embs.append(v)
         del photos
         if not embs:
             return await self.progress(m, "failed", stored=0, reason="no_face_found")
@@ -314,13 +319,12 @@ class Gateway:
                     return await self.progress(m, "failed", stored=0, reason="deleted")
                 frame = await asyncio.to_thread(grab_fn)
                 try:
-                    v = await asyncio.to_thread(embed, frame) if frame else None
+                    v, lscore, _crop, hint = await asyncio.to_thread(_analyze_frame, frame) if frame else (None, None, None, "look at the camera")
                 except NotImplementedError:
                     return await self.progress(m, "failed", stored=0, reason="not_built")
-                lscore = (await asyncio.to_thread(local_liveness, frame)) if v else None
                 if not v or (lscore is not None and lscore < SPOOF_REAL):
-                    hint = "spoof" if v else "look at the camera"
-                    await self.progress(m, "capturing", step=len(embs) + 1, of=target, hint=hint)
+                    h = "spoof" if v else (hint or "look at the camera")
+                    await self.progress(m, "capturing", step=len(embs) + 1, of=target, hint=h)
                     await asyncio.sleep(0.2)
                     continue
                 embs.append(v)
@@ -340,12 +344,16 @@ class Gateway:
     async def attempt(self, frame_b64: str) -> bool | None:
         if not self.waiting or time.monotonic() < self.paused_until or self.capturing:
             return
-        if (emb := await asyncio.to_thread(embed, frame_b64)) is None:
+        try:
+            emb, live_score, crop_b64, _hint = await asyncio.to_thread(_analyze_frame, frame_b64)
+        except NotImplementedError:
+            emb, live_score, crop_b64 = await asyncio.to_thread(embed, frame_b64), None, frame_b64
+        if emb is None:
             return
         self.attempt_no += 1
         attempt_id = str(uuid.uuid4())
         best, score, match, compared = decide(emb, self.waiting, self.known, MATCH_THRESHOLD)
-        liveness = await check_liveness(frame_b64, attempt_id=attempt_id) if match else {"result": "skipped"}
+        liveness = await check_liveness(crop_b64 or frame_b64, local_score=live_score, attempt_id=attempt_id) if match else {"result": "skipped"}
         ok = match and liveness["result"] == "pass"
         final = ok or self.attempt_no >= MAX_ATTEMPTS
         await self.pub(f"{T}/face", {"attempt_id": attempt_id, "attempt": self.attempt_no, "compared": compared,
