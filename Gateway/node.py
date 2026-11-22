@@ -440,11 +440,13 @@ class SerialLink:
             self.port.flush()
 
     def _reader_loop(self):
-        while True:
+        while not getattr(getattr(self, "sim", None), "_closed", False):
             try:
                 if chunk := self.port.read(64):
                     self.feed(chunk)
             except Exception:
+                if getattr(getattr(self, "sim", None), "_closed", False):
+                    break
                 log.exception("serial read error")
                 time.sleep(0.2)
 

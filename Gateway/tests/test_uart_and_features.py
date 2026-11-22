@@ -327,7 +327,9 @@ def test_grab_frame_times_out_cleanly_on_hung_camera(monkeypatch):
 
 
 def test_camera_rotate_90_transposes_dimensions():
-    import cv2, numpy as np
+    import pytest
+    cv2 = pytest.importorskip("cv2")
+    import numpy as np
     img = np.zeros((40, 80, 3), dtype=np.uint8)
     ok, buf = cv2.imencode(".jpg", img)
     assert ok
