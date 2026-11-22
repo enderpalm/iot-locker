@@ -420,24 +420,29 @@ async def serve_control(gw: gateway.Gateway, sock_path: str | Path, ready: async
         async def _tap_cam():
             import base64, cv2, numpy as np
             t_prev, fps = time.monotonic(), 0.0
-            while True:
-                if hub.viewers <= 0 and time.monotonic() - hub.last_req > 5.0:
-                    await asyncio.sleep(0.25)
-                    continue
-                b64 = await gw.grab_frame()
-                if b64:
-                    bgr = cv2.imdecode(np.frombuffer(base64.b64decode(b64), dtype=np.uint8), cv2.IMREAD_COLOR)
-                    if bgr is not None:
-                        now = time.monotonic()
-                        fps = 0.7 * fps + 0.3 * (1.0 / max(1e-3, now - t_prev))
-                        t_prev = now
-                        annotated, dets = await asyncio.to_thread(
-                            annotate_bgr, bgr, gw.known, fps=fps, rot=hardware.CAMERA_ROTATE
-                        )
-                        ok, buf = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-                        if ok:
-                            hub.publish(buf.tobytes(), {"fps": round(fps, 1), "enrolled": sorted(gw.known), "faces": dets})
-                await asyncio.sleep(0.15)
+            try:
+                while True:
+                    active = hub.viewers > 0 or (time.monotonic() - hub.last_req <= 5.0)
+                    gw.cam_keep_open = active
+                    if not active or gw.cam is None:
+                        await asyncio.sleep(0.1)
+                        continue
+                    b64 = await gw.grab_frame()
+                    if b64:
+                        bgr = cv2.imdecode(np.frombuffer(base64.b64decode(b64), dtype=np.uint8), cv2.IMREAD_COLOR)
+                        if bgr is not None:
+                            now = time.monotonic()
+                            fps = 0.7 * fps + 0.3 * (1.0 / max(1e-3, now - t_prev))
+                            t_prev = now
+                            annotated, dets = await asyncio.to_thread(
+                                annotate_bgr, bgr, gw.known, fps=fps, rot=hardware.CAMERA_ROTATE
+                            )
+                            ok, buf = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+                            if ok:
+                                hub.publish(buf.tobytes(), {"fps": round(fps, 1), "enrolled": sorted(gw.known), "faces": dets})
+                    await asyncio.sleep(0.02)
+            finally:
+                gw.cam_keep_open = False
 
         cam_task = asyncio.create_task(_tap_cam())
     try:

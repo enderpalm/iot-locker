@@ -58,7 +58,7 @@ class Gateway:
         self.deleted_at: dict[int, float] = {}
         self.attempt_no, self.paused_until = 0, 0.0
         self.present, self.lux, self.lux_dark, self.fill_on = False, None, hardware.LUX_DARK, False
-        self.capturing, self.camera_ok = False, False
+        self.capturing, self.camera_ok, self.cam_keep_open = False, False, False
         self.last_ai: dict = {"status": "idle", "latency_ms": 0}
 
     def set_fill_led(self, on: bool):
@@ -470,10 +470,11 @@ async def sense_loop(gw: Gateway):
                     await safe_pub(gw, f"{T}/presence", {"present": present}, qos=0)
 
                 awake = hardware.camera_should_wake(present, gw.waiting, now < gw.paused_until, session_done, gw.capturing) and bool(hardware.CAMERA)
+                cam_wanted = awake or (gw.cam_keep_open and bool(hardware.CAMERA))
                 # Turn fill light ON before camera opens so AE/AWB warmup sees the lit face; latch ON until sleep.
                 gw.set_fill_led(hardware.fill_light_should_be_on(awake, lux, gw.fill_on))
                 lock = gw.cam_lock or contextlib.nullcontext()
-                if awake and cam is None and now >= cam_retry_at:
+                if cam_wanted and cam is None and now >= cam_retry_at:
                     try:
                         async with lock:
                             cam, gw.camera_ok = await asyncio.to_thread(hardware.open_camera), True
@@ -481,7 +482,7 @@ async def sense_loop(gw: Gateway):
                     except Exception:
                         log.warning("camera open failed; retrying in 5 s (busy or CSI ribbon)")
                         cam, gw.camera_ok, cam_retry_at = None, False, now + 5.0
-                elif not awake and cam:
+                elif not cam_wanted and cam:
                     async with lock:
                         cam[1](); cam = gw.cam = None
 
@@ -518,7 +519,7 @@ async def sense_loop(gw: Gateway):
                         "detail": f"motion for {hardware.MOTION_CONFIRM_S:g} s in the dark ({lux:.0f} lux)"})
                     alerted, last_alert = True, now
 
-                if cam and gw.client and not gw.capturing:
+                if awake and cam and gw.client and not gw.capturing:
                     async with lock:
                         frame = await asyncio.to_thread(cam[0]) if cam else None
                     if frame and await gw.attempt(frame):
