@@ -21,6 +21,8 @@ class Bench:
         self.lux: float | None = None
         self.pir_raw = self.present = self.shake = self.auto_face = self.mqtt_up = False
         self.last_seen, self.tilt_deg = -1e9, None
+        self.pir_active_hist: deque[tuple[float, float]] = deque()
+        self.dark_alerted, self.last_dark_alert, self._prev_poll = False, -1e9, time.monotonic()
         self.node_snap: dict | None = None
         self.node_err: str | None = None
         self.matrix_idx, self.enroll_uid = 0, 1
@@ -122,6 +124,19 @@ class Bench:
                     pass
             await asyncio.sleep(node.NODE_POLL_S)
 
+    async def check_pir_alert_async(self, *, pir_active: bool, now: float, dt: float):
+        if pir_active:
+            self.pir_active_hist.append((now, min(dt, 1.0)))
+        while self.pir_active_hist and self.pir_active_hist[0][0] <= now - hardware.MOTION_WINDOW_S:
+            self.pir_active_hist.popleft()
+        if not self.present and not pir_active:
+            self.dark_alerted = False
+        if self.gw.client and hardware.motion_alert_due(self.pir_active_hist, now, self.lux, self.dark_alerted, self.last_dark_alert):
+            self.dark_alerted, self.last_dark_alert = True, now
+            await self.gw.pub("locker/alert/after_hours_motion", {
+                "type": "after_hours_motion", "door": None,
+                "detail": f"motion for {hardware.MOTION_CONFIRM_S:g} s in the dark ({self.lux:.0f} lux)"})
+
     async def step_async(self, now: float | None = None):
         now = time.monotonic() if now is None else now
         if self.sim:
@@ -129,9 +144,13 @@ class Bench:
         if self.gw.node:
             await self.gw.node.tick(self.gw, now)
             self.node_snap = self.gw.node.prev
+            if self.node_snap and "tilt_deg" in self.node_snap:
+                self.tilt_deg = self.node_snap["tilt_deg"]
+                self.shake = bool(self.node_snap.get("shake"))
 
     def poll_sensors(self):
         now = time.monotonic()
+        dt, self._prev_poll = min(now - self._prev_poll, 1.0), now
         if self.sim:
             self.sim.tick(now)
         if self.pir is not None:
@@ -142,9 +161,13 @@ class Bench:
                 was_present = self.present
                 self.present = (now - self.last_seen) < hardware.PIR_HOLD_S
                 self.gw.present = self.present
-                if self.present != was_present and self._loop and self.gw.client:
+                if self._loop and self.gw.client:
+                    if self.present != was_present:
+                        asyncio.run_coroutine_threadsafe(
+                            self.gw.pub("locker/gateway/presence", {"present": self.present}, qos=0), self._loop
+                        )
                     asyncio.run_coroutine_threadsafe(
-                        self.gw.pub("locker/gateway/presence", {"present": self.present}, qos=0), self._loop
+                        self.check_pir_alert_async(pir_active=self.pir_raw, now=now, dt=dt), self._loop
                     )
             except Exception as err:
                 self.log(f"PIR error: {err}")
@@ -155,7 +178,7 @@ class Bench:
                 self.gw.lux = self.lux
             except Exception as err:
                 self.log(f"BH1750 error: {err}")
-        if self.imu is not None:
+        if self.imu is not None and self._loop is None:
             if (res := self.imu.sample(now)) is not None:
                 self.tilt_deg, self.shake = res
         if self.link is not None and self._loop is None:

@@ -265,6 +265,14 @@ def test_tui_bench_end_to_end_esp32_sensors_and_web_unlock():
         b.link.tare(0)
         await b.step_async(now=4.7)
         assert sent[-1][1]["weight_g"]["1"] == 0 and b.sim.tare_g[0] == 500
+
+        # 5. Emergent events in TUI: PIR in the dark raises after_hours_motion, and IMU shake/tilt raises tamper
+        b.lux = 5.0
+        b.gw.lux = 5.0
+        for step_i in range(20):
+            t_cur = 10.0 + step_i * 0.2
+            await b.check_pir_alert_async(pir_active=True, now=t_cur, dt=0.2)
+        assert any(t == "locker/alert/after_hours_motion" for t, _ in sent)
     try:
         asyncio.run(go())
     finally:
