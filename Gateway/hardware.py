@@ -20,12 +20,14 @@ log = logging.getLogger("hardware")
 
 # Fallback static icons as compact 64-bit bitmaps (1 byte per row, MSB = left pixel)
 MATRIX_ICONS = {
-    "clear":  0x0000000000000000,
-    "face":   0x3C42A581A599423C,
-    "check":  0x00010386CC783000,
-    "cross":  0x8142241818244281,
-    "slot_1": 0x1838181818187E00,
-    "slot_2": 0x3C66061C30607E00,
+    "clear":   0x0000000000000000,
+    "face":    0x3C42A581A599423C,
+    "check":   0x00010386CC783000,
+    "cross":   0x8142241818244281,
+    "slot_1":  0x1838781818187E00,
+    "slot_2":  0x3C66061C30607E00,
+    "digit_3": 0x3C66061C06663C00,
+    "lock":    0x3C6666FFE7E7FF00,
 }
 MATRIX_ALIASES = {"clear": "idle", "face": "looking", "check": "unlocked", "cross": "denied", "slot_1": "unlocked"}
 _BLANK = (0,) * 8
@@ -120,6 +122,39 @@ class MatrixDisplay:
                 self._seq, self._dims, self._ms, self._loop, self._intro_len, self._idx = (
                     [unpack_rows(MATRIX_ICONS.get(icon, 0))], [1.0], 500, True, 0, 0
                 )
+            self._draw(self._seq[0], self._dims[0])
+            self._wake.set()
+
+    def show_countdown(self, remaining_s: float, total_s: float, now: float | None = None):
+        """Live disappearing-lock countdown synced to remaining lockout seconds, then 3..2..1."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            if now < self.hold_until:
+                return
+            if remaining_s <= 3.0:
+                sec = max(1, min(3, math.ceil(remaining_s)))
+                tag = f"lockout_{sec}"
+                if tag == self.current:
+                    return
+                self.current = tag
+                glyph = {3: MATRIX_ICONS["digit_3"], 2: MATRIX_ICONS["slot_2"], 1: MATRIX_ICONS["slot_1"]}[sec]
+                self._seq = [unpack_rows(glyph)] * 5
+                self._dims = [1.0, 0.9, 0.7, 0.45, 0.25]
+                self._ms, self._loop, self._intro_len, self._idx = 180, False, 0, 0
+            else:
+                frac = max(0.0, min(1.0, (remaining_s - 3.0) / max(1.0, total_s - 3.0)))
+                kept = max(1, min(7, math.ceil(frac * 7)))  # padlock occupies rows 0..6
+                tag = f"lockout_r{kept}"
+                if tag == self.current:
+                    return
+                self.current = tag
+                lock_raw = MATRIX_ICONS["lock"].to_bytes(8, "big")
+                cut = 7 - kept
+                full = int.from_bytes(bytes(0 if i < cut else lock_raw[i] for i in range(8)), "big")
+                melt = int.from_bytes(bytes(0 if i <= cut else lock_raw[i] for i in range(8)), "big")
+                self._seq = [unpack_rows(full), unpack_rows(melt)]
+                self._dims = [1.0, 0.7]
+                self._ms, self._loop, self._intro_len, self._idx = 260, True, 0, 0
             self._draw(self._seq[0], self._dims[0])
             self._wake.set()
 

@@ -404,19 +404,32 @@ def test_direct_gemini_liveness_parses_spoof_verdict(monkeypatch):
 def test_matrix_animations_load_orient_and_hold():
     writes = []
     m = hardware.MatrixDisplay(writes.append, brightness=6, animate=False)
-    assert {"idle", "motion", "empty", "looking", "checking", "unlocked", "slot_2", "denied", "nomatch", "lockout", "enroll", "offline"} <= set(hardware.MATRIX_ANIMS)
+    assert {"idle", "motion", "empty", "looking", "checking", "unlocked", "slot_2", "locked_1", "locked_2", "denied", "nomatch", "lockout", "enroll", "offline"} <= set(hardware.MATRIX_ANIMS)
     # Compact 64-bit hex format (16 hex chars per frame)
     assert all(len(f) == 16 for f in hardware.MATRIX_ANIMS["slot_2"]["frames"])
+    assert all(len(f) == 16 for f in hardware.MATRIX_ANIMS["locked_1"]["frames"])
     assert hardware.unpack_rows(0x00010386CC783000, rotate=0, flip=False) == (0x00, 0x01, 0x03, 0x86, 0xCC, 0x78, 0x30, 0x00)
     # 90-deg CW rotation moves top-left pixel (0x8000000000000000) to top-right (0x0100000000000000)
     assert hardware.unpack_rows(0x8000000000000000, rotate=1, flip=False) == (0x01, 0, 0, 0, 0, 0, 0, 0)
     m.show("slot_2", hold_s=5.0, now=10.0)
-    assert m.current == "slot_2" and len(m._seq) == 58
+    assert m.current == "slot_2" and len(m._seq) == 54
     # Background idle must not interrupt a held unlocked animation
     m.show("idle", now=11.0)
     assert m.current == "slot_2"
     m.show("idle", now=16.0)
     assert m.current == "idle"
+    # Live disappearing-lock countdown: respects lockout intro hold, then erodes rows top-to-bottom -> 3..2..1
+    m.show("lockout", hold_s=1.8, now=20.0)
+    m.show_countdown(29.0, 30.0, now=20.5)
+    assert m.current == "lockout"
+    m.show_countdown(28.0, 30.0, now=22.0)
+    assert m.current == "lockout_r7" and m.rows[0] != 0
+    m.show_countdown(10.0, 30.0, now=40.0)
+    assert m.current == "lockout_r2" and m.rows[0] == 0 and m.rows[6] != 0
+    m.show_countdown(2.4, 30.0, now=47.6)
+    assert m.current == "lockout_3"
+    m.show_countdown(0.8, 30.0, now=49.2)
+    assert m.current == "lockout_1"
 
 
 def test_imu_ignores_asleep_zero_vector_instead_of_false_shake(tmp_path):

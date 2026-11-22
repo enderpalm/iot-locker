@@ -18,7 +18,7 @@ if __name__ == "__main__":
 
 import gateway, hardware, inference, node
 
-MATRIX_CYCLE = ("idle", "motion", "empty", "looking", "checking", "slot_1", "slot_2", "denied", "nomatch", "lockout", "enroll", "offline")
+MATRIX_CYCLE = ("idle", "motion", "empty", "looking", "checking", "slot_1", "locked_1", "slot_2", "locked_2", "denied", "nomatch", "lockout", "enroll", "offline")
 log = logging.getLogger("dev")
 
 
@@ -317,6 +317,9 @@ async def serve_control(gw: gateway.Gateway, sock_path: str | Path, ready: async
             cur_lock = (gw.node.prev or {}).get("locks", {}).get(door, "locked")
             async with gw.node.lock:
                 res = await asyncio.to_thread(link.unlock, door, 60) if cur_lock == "locked" else await asyncio.to_thread(link.lock, door)
+            if res.get("ok") and gw.matrix:
+                s = 1 if door.startswith("c1_") else 2
+                gw.matrix.show(f"slot_{s}" if res["state"] == "unlocked" else f"locked_{s}", hold_s=5.0 if res["state"] == "unlocked" else 3.5)
             emit(f"UART CMD ({door}): {res}")
             return {"ok": bool(res.get("ok")), "result": res}
         if cmd == "calib_imu":

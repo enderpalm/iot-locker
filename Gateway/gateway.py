@@ -19,7 +19,7 @@ MQTT_HOST, MQTT_PORT = e("MQTT_HOST", "localhost"), int(e("MQTT_PORT", "8883"))
 MQTT_USER, MQTT_PASSWORD = e("MQTT_USER", "gateway"), e("MQTT_PASSWORD", "")
 MQTT_TLS = e("MQTT_TLS", "1") == "1"
 MQTT_CAFILE, MQTT_CERTFILE, MQTT_KEYFILE = e("MQTT_CAFILE") or None, e("MQTT_CERTFILE") or None, e("MQTT_KEYFILE") or None
-MAX_ATTEMPTS, PAUSE_S = int(e("MAX_ATTEMPTS", "3")), float(e("PAUSE_S", "30"))
+MAX_ATTEMPTS, PAUSE_S = int(e("MAX_ATTEMPTS", "3")), float(e("PAUSE_S", "10"))
 FW_VERSION = e("GATEWAY_FW", "0.2.0")
 CONTROL_SOCK = e("CONTROL_SOCK", "/tmp/vault-gateway.sock")
 
@@ -279,7 +279,8 @@ class Gateway:
                            {"type": "face_failures", "door": None, "detail": f"{MAX_ATTEMPTS} failed attempts, use the link"})
             self.paused_until = time.monotonic() + PAUSE_S
             if self.matrix:
-                self.matrix.show("lockout", hold_s=PAUSE_S)
+                # Play 1.8 s slam-shut lockout intro, then sense_loop drives the live disappearing-lock countdown.
+                self.matrix.show("lockout", hold_s=1.8)
         elif not ok and self.matrix:
             self.matrix.show("denied" if match else "nomatch", hold_s=2.5)
         if final:
@@ -376,6 +377,8 @@ class Node:
             r = {"ok": False, "state": "locked", "reason": "fault"}
         if r.get("ok"):
             self.last_door_activity = time.monotonic()
+            if (mat := getattr(gw, "matrix", None)) and (s := (1 if door.startswith("c1_") else (2 if door.startswith("c2_") else None))):
+                mat.show(f"slot_{s}" if cmd == "unlock" else f"locked_{s}", hold_s=5.0 if cmd == "unlock" else 3.5)
         if self.prev:
             self.prev["locks"][door] = r["state"]
         await safe_pub(gw, "locker/node/ack", {"request_id": m.get("request_id"), "door": door,
@@ -413,6 +416,10 @@ class Node:
         for kind, p in events:
             if kind == "door":
                 self.last_door_activity = now
+            elif kind == "ack" and p.get("state") == "locked" and (mat := getattr(gw, "matrix", None)):
+                door = str(p.get("door") or "")
+                if s := (1 if door.startswith("c1_") else (2 if door.startswith("c2_") else None)):
+                    mat.show(f"locked_{s}", hold_s=3.5)
             await safe_pub(gw, f"locker/alert/{p['type']}" if kind == "alert" else f"locker/node/{kind}", p)
 
         legit_open = any(not cur["doors"].get(d, True) and cur["locks"].get(d) == "unlocked" for d in node.DOORS)
@@ -488,20 +495,19 @@ async def sense_loop(gw: Gateway):
 
                 if gw.matrix:
                     if not gw.client:
-                        state = "offline"
+                        gw.matrix.show("offline", now=now)
                     elif gw.capturing:
-                        state = "enroll"
+                        gw.matrix.show("enroll", now=now)
                     elif now < gw.paused_until:
-                        state = "lockout"
+                        gw.matrix.show_countdown(gw.paused_until - now, max(4.0, PAUSE_S - 1.8), now=now)
                     elif awake:
-                        state = "looking"
+                        gw.matrix.show("looking", now=now)
                     elif present and not gw.waiting:
-                        state = "empty"
+                        gw.matrix.show("empty", now=now)
                     elif present:
-                        state = "motion"
+                        gw.matrix.show("motion", now=now)
                     else:
-                        state = "idle"
-                    gw.matrix.show(state, now=now)
+                        gw.matrix.show("idle", now=now)
 
                 # Pause ambient lux reads while fill LED is ON so its own light does not skew lux or after-hours alerts.
                 if light and not gw.fill_on and now >= max(next_light, light_retry_at):

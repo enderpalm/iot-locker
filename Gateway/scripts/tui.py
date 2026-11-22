@@ -226,7 +226,9 @@ def run_textual(sock_path: str = DEFAULT_SOCK):
 
             icon = s.get("matrix_icon", "idle")
             rows = s.get("matrix_rows") or hardware.unpack_rows(hardware.MATRIX_ICONS.get(icon, 0))
-            color = "red" if icon in ("cross", "denied", "lockout", "offline") else ("yellow" if icon in ("nomatch", "checking", "enroll") else "green")
+            color = "red" if (icon in ("cross", "denied", "offline") or icon.startswith("lockout")) else (
+                "yellow" if icon in ("nomatch", "checking", "enroll", "locked_1", "locked_2") else "green"
+            )
             grid = [f"[bold]MAX7219 ({icon})[/bold]"]
             for rb in rows:
                 grid.append(f"[{color}]" + "".join("██" if (rb >> (7 - bit)) & 1 else "··" for bit in range(8)) + f"[/{color}]")
