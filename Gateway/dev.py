@@ -410,6 +410,36 @@ async def serve_control(gw: gateway.Gateway, sock_path: str | Path, ready: async
     if ready:
         ready.set()
     log.info("control socket listening on %s", path)
+    cam_srv, cam_task = None, None
+    if cam_port := int(os.environ.get("DEV_CAM_PORT") or 0):
+        hub = StreamHub()
+        cam_srv = make_cam_server(hub, "0.0.0.0", cam_port)
+        threading.Thread(target=cam_srv.serve_forever, daemon=True, name="dev-cam-http").start()
+        log.info("dev camera debug stream sharing gateway camera at http://0.0.0.0:%d/", cam_port)
+
+        async def _tap_cam():
+            import base64, cv2, numpy as np
+            t_prev, fps = time.monotonic(), 0.0
+            while True:
+                if hub.viewers <= 0 and time.monotonic() - hub.last_req > 5.0:
+                    await asyncio.sleep(0.25)
+                    continue
+                b64 = await gw.grab_frame()
+                if b64:
+                    bgr = cv2.imdecode(np.frombuffer(base64.b64decode(b64), dtype=np.uint8), cv2.IMREAD_COLOR)
+                    if bgr is not None:
+                        now = time.monotonic()
+                        fps = 0.7 * fps + 0.3 * (1.0 / max(1e-3, now - t_prev))
+                        t_prev = now
+                        annotated, dets = await asyncio.to_thread(
+                            annotate_bgr, bgr, gw.known, fps=fps, rot=hardware.CAMERA_ROTATE
+                        )
+                        ok, buf = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                        if ok:
+                            hub.publish(buf.tobytes(), {"fps": round(fps, 1), "enrolled": sorted(gw.known), "faces": dets})
+                await asyncio.sleep(0.15)
+
+        cam_task = asyncio.create_task(_tap_cam())
     try:
         async with server:
             while True:
@@ -417,6 +447,11 @@ async def serve_control(gw: gateway.Gateway, sock_path: str | Path, ready: async
                 if clients:
                     broadcast({"type": "state", "data": snapshot(gw)})
     finally:
+        if cam_task:
+            cam_task.cancel()
+        if cam_srv:
+            cam_srv.shutdown()
+            cam_srv.server_close()
         logging.getLogger().removeHandler(handler)
         gw.pub, gw.on_message = orig_pub, orig_msg
         path.unlink(missing_ok=True)
@@ -509,6 +544,7 @@ class StreamHub:
     def __init__(self):
         self.cv = threading.Condition()
         self.jpeg, self.seq, self.status = b"", 0, {"fps": 0.0, "enrolled": [], "faces": []}
+        self.viewers, self.last_req = 0, 0.0
 
     def publish(self, jpeg: bytes, status: dict):
         with self.cv:
@@ -524,6 +560,7 @@ def make_cam_server(hub: StreamHub, host: str = "0.0.0.0", port: int = 8080):
             pass
 
         def do_GET(self):
+            hub.last_req = time.monotonic()
             if self.path in ("/", "/index.html"):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -551,6 +588,8 @@ def make_cam_server(hub: StreamHub, host: str = "0.0.0.0", port: int = 8080):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 last = -1
+                with hub.cv:
+                    hub.viewers += 1
                 try:
                     while True:
                         with hub.cv:
@@ -563,6 +602,9 @@ def make_cam_server(hub: StreamHub, host: str = "0.0.0.0", port: int = 8080):
                         )
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
+                finally:
+                    with hub.cv:
+                        hub.viewers = max(0, hub.viewers - 1)
             else:
                 self.send_error(404)
 

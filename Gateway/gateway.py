@@ -451,7 +451,7 @@ async def sense_loop(gw: Gateway):
     if not hardware.CAMERA:
         log.info("CAMERA empty: no camera, face pickup off")
     present, last_seen, session_done = False, -math.inf, False
-    lux, next_light, light_retry_at, cam = None, 0.0, 0.0, None
+    lux, next_light, light_retry_at, cam, cam_retry_at = None, 0.0, 0.0, None, 0.0
     active, prev, alerted, last_alert = deque(), time.monotonic(), False, -math.inf
     try:
         while True:
@@ -473,14 +473,14 @@ async def sense_loop(gw: Gateway):
                 # Turn fill light ON before camera opens so AE/AWB warmup sees the lit face; latch ON until sleep.
                 gw.set_fill_led(hardware.fill_light_should_be_on(awake, lux, gw.fill_on))
                 lock = gw.cam_lock or contextlib.nullcontext()
-                if awake and cam is None:
+                if awake and cam is None and now >= cam_retry_at:
                     try:
                         async with lock:
                             cam, gw.camera_ok = await asyncio.to_thread(hardware.open_camera), True
                             gw.cam = cam
                     except Exception:
-                        log.warning("camera open failed; marking camera down")
-                        cam, gw.camera_ok = None, False
+                        log.warning("camera open failed; retrying in 5 s (busy or CSI ribbon)")
+                        cam, gw.camera_ok, cam_retry_at = None, False, now + 5.0
                 elif not awake and cam:
                     async with lock:
                         cam[1](); cam = gw.cam = None
