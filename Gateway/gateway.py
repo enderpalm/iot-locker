@@ -20,6 +20,7 @@ MQTT_CAFILE, MQTT_CERTFILE, MQTT_KEYFILE = e("MQTT_CAFILE") or None, e("MQTT_CER
 LIVENESS_URL, LIVENESS_TOKEN = e("LIVENESS_URL", ""), e("LIVENESS_TOKEN", "")
 LIVENESS_TIMEOUT_S = float(e("LIVENESS_TIMEOUT_S", "3.0"))
 LIVE_PASS, LIVE_FAIL, SPOOF_REAL = float(e("LIVE_PASS", "0.8")), float(e("LIVE_FAIL", "0.3")), float(e("SPOOF_REAL", "0.5"))
+LIVE_FRAMES = max(1, int(e("LIVE_FRAMES", "3")))
 MATCH_THRESHOLD = float(e("MATCH_THRESHOLD", "0.363"))
 BRIGHT_MIN, SHARP_MIN = float(e("BRIGHT_MIN", "30")), float(e("SHARP_MIN", "25"))
 MAX_ATTEMPTS, PAUSE_S = int(e("MAX_ATTEMPTS", "3")), float(e("PAUSE_S", "30"))
@@ -89,7 +90,7 @@ def load_face_models(folder: Path | None = None) -> bool:
         import cv2
         y, s = folder / "face_detection_yunet_2023mar.onnx", folder / "face_recognition_sface_2021dec.onnx"
         if y.exists() and y.stat().st_size > 10_000 and s.exists() and s.stat().st_size > 10_000:
-            _M.detector = cv2.FaceDetectorYN.create(str(y), "", (320, 320), 0.8, 0.3, 5000)
+            _M.detector = cv2.FaceDetectorYN.create(str(y), "", (320, 320), 0.65, 0.3, 5000)
             _M.recognizer = cv2.FaceRecognizerSF.create(str(s), "")
     except Exception:
         log.warning("OpenCV YuNet/SFace models not loaded")
@@ -138,16 +139,18 @@ def _analyze_frame(image_b64: str) -> tuple[list[float] | None, float | None, st
     norm = float(np.linalg.norm(feat))
     emb = (feat / norm if norm > 0 else feat).tolist()
 
-    max_dim = max(fw, fh)
-    crop_size = max(1, int(max_dim * 1.5))
-    x0, y0 = int(x + fw / 2.0 - crop_size / 2.0), int(y + fh / 2.0 - crop_size / 2.0)
-    cx1, cy1, cx2, cy2 = max(0, x0), max(0, y0), min(w, x0 + crop_size), min(h, y0 + crop_size)
-    sub = bgr[cy1:cy2, cx1:cx2]
-    crop = cv2.copyMakeBorder(
-        sub, max(0, -y0), max(0, (y0 + crop_size) - h), max(0, -x0), max(0, (x0 + crop_size) - w),
-        cv2.BORDER_REFLECT_101,
-    )
-    ok_jpg, buf = cv2.imencode(".jpg", cv2.resize(crop, (256, 256), interpolation=cv2.INTER_AREA), [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+    def _square_crop(scale: float):
+        sz = max(1, int(max(fw, fh) * scale))
+        x0, y0 = int(x + fw / 2.0 - sz / 2.0), int(y + fh / 2.0 - sz / 2.0)
+        sub = bgr[max(0, y0):min(h, y0 + sz), max(0, x0):min(w, x0 + sz)]
+        return cv2.copyMakeBorder(
+            sub, max(0, -y0), max(0, (y0 + sz) - h), max(0, -x0), max(0, (x0 + sz) - w),
+            cv2.BORDER_REFLECT_101,
+        )
+
+    crop = _square_crop(1.5)                # exact 1.5x crop MiniFAS was trained on
+    cloud_crop = _square_crop(2.5)          # wider 2.5x crop so cloud VLM sees phone bezels/fingers/glare
+    ok_jpg, buf = cv2.imencode(".jpg", cv2.resize(cloud_crop, (256, 256), interpolation=cv2.INTER_AREA), [int(cv2.IMWRITE_JPEG_QUALITY), 90])
     crop_b64 = base64.b64encode(buf.tobytes()).decode() if ok_jpg else image_b64
 
     live_score = None
@@ -342,36 +345,48 @@ class Gateway:
         self.save()
         await self.progress(m, "done", stored=len(self.known[m["user_id"]]))
 
-    async def grab_frame(self, timeout_s: float = 5.0) -> str | None:
+    async def grab_frames(self, n: int = 1, timeout_s: float = 5.0) -> list[str]:
         from hardware import CAMERA, open_camera
+        n = max(1, n)
         async with self.cam_lock:
             if self.cam is not None:
-                try:
-                    return await asyncio.wait_for(asyncio.to_thread(self.cam[0]), timeout=timeout_s)
-                except Exception as err:
-                    self.camera_ok = False
-                    self.emit_log(f"Camera capture failed ({type(err).__name__}: {err}) — check CSI ribbon")
-                    return None
+                out = []
+                for _ in range(n):
+                    try:
+                        if f := await asyncio.wait_for(asyncio.to_thread(self.cam[0]), timeout=timeout_s):
+                            out.append(f)
+                    except Exception as err:
+                        self.camera_ok = False
+                        self.emit_log(f"Camera capture failed ({type(err).__name__}: {err}) — check CSI ribbon")
+                        break
+                return out
             if FAKE_EMBED and not CAMERA:
-                return "fake_frame"
+                return ["fake_frame"] * n
             if not CAMERA:
-                return None
+                return []
             close = None
             try:
                 grab, close = await asyncio.wait_for(asyncio.to_thread(open_camera), timeout=timeout_s)
-                frame = await asyncio.wait_for(asyncio.to_thread(grab), timeout=timeout_s)
-                self.camera_ok = True
-                return frame
+                out = []
+                for _ in range(n):
+                    if f := await asyncio.wait_for(asyncio.to_thread(grab), timeout=timeout_s):
+                        out.append(f)
+                self.camera_ok = bool(out)
+                return out
             except Exception as err:
                 self.camera_ok = False
                 self.emit_log(f"Camera capture failed ({type(err).__name__}: {err}) — check CSI ribbon")
-                return None
+                return []
             finally:
                 if close:
                     try:
                         await asyncio.wait_for(asyncio.to_thread(close), timeout=2.0)
                     except Exception:
                         pass
+
+    async def grab_frame(self, timeout_s: float = 5.0) -> str | None:
+        frames = await self.grab_frames(1, timeout_s=timeout_s)
+        return frames[0] if frames else None
 
     async def enroll_capture(self, m: dict, grab_fn=None):
         if self.capturing or self.attempt_no > 0:
@@ -425,7 +440,7 @@ class Gateway:
                     if self.cam and self.cam[1] is close_fn:
                         self.cam = None
 
-    async def attempt(self, frame_b64: str) -> bool | None:
+    async def attempt(self, frame_b64: str, extra_frames: list[str] | None = None) -> bool | None:
         if not self.waiting or time.monotonic() < self.paused_until or self.capturing:
             return
         t0 = time.monotonic()
@@ -439,7 +454,22 @@ class Gateway:
         self.attempt_no += 1
         attempt_id = str(uuid.uuid4())
         best, score, match, compared = decide(emb, self.waiting, self.known, MATCH_THRESHOLD)
+        frame_scores = [live_score] if live_score is not None else []
+        if match and live_score is not None and LIVE_FRAMES > 1:
+            more = list(extra_frames) if extra_frames is not None else (
+                await self.grab_frames(LIVE_FRAMES - 1) if self.cam is not None else []
+            )
+            for ef in more[:LIVE_FRAMES - 1]:
+                try:
+                    _, s2, _, _ = await asyncio.to_thread(_analyze_frame, ef)
+                except NotImplementedError:
+                    s2 = None
+                if s2 is not None:
+                    frame_scores.append(s2)
+            live_score = min(frame_scores)
         liveness = await check_liveness(crop_b64 or frame_b64, local_score=live_score, attempt_id=attempt_id) if match else {"result": "skipped"}
+        if len(frame_scores) > 1 and isinstance(liveness, dict):
+            liveness["frame_scores"] = frame_scores
         ok = match and liveness["result"] == "pass"
         final = ok or self.attempt_no >= MAX_ATTEMPTS
         self.last_ai = {
@@ -555,12 +585,14 @@ class Gateway:
             return {"ok": True, "icon": icon}
         if cmd in ("face", "enroll"):
             t0 = time.monotonic()
-            frame = await self.grab_frame()
-            if not frame:
+            want_live = (cmd == "face" and self.waiting and self.client and time.monotonic() >= self.paused_until and not self.capturing)
+            frames = await self.grab_frames(LIVE_FRAMES if want_live else 1)
+            if not frames:
                 self.emit_log("Camera unavailable or returned empty frame")
                 return {"ok": False, "error": "no_frame"}
-            if cmd == "face" and self.waiting and self.client and time.monotonic() >= self.paused_until and not self.capturing:
-                await self.attempt(frame)
+            frame = frames[0]
+            if want_live:
+                await self.attempt(frame, extra_frames=frames[1:])
                 self.emit_log(f"AI Face (live MQTT): {self.last_ai}")
                 return {"ok": True, "ai": self.last_ai}
             emb, live_score, _crop, hint = await asyncio.to_thread(_analyze_frame, frame)

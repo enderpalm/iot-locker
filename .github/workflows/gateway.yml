@@ -25,7 +25,7 @@ jobs:
           python-version: "3.12"
 
       - name: Sync dependencies
-        run: uv sync
+        run: uv sync --extra face
 
       - name: Run Gateway unit test suite
         run: uv run pytest -q

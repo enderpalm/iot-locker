@@ -327,9 +327,7 @@ def test_grab_frame_times_out_cleanly_on_hung_camera(monkeypatch):
 
 
 def test_camera_rotate_90_transposes_dimensions():
-    import pytest
-    cv2 = pytest.importorskip("cv2")
-    import numpy as np
+    import cv2, numpy as np
     img = np.zeros((40, 80, 3), dtype=np.uint8)
     ok, buf = cv2.imencode(".jpg", img)
     assert ok
@@ -337,5 +335,42 @@ def test_camera_rotate_90_transposes_dimensions():
     out = cv2.imdecode(np.frombuffer(rot, dtype=np.uint8), cv2.IMREAD_COLOR)
     assert out.shape[:2] == (80, 40)
     assert hardware._rotate_jpeg(buf.tobytes(), 0) == buf.tobytes()
+
+
+def test_multiframe_passive_liveness_consensus_blocks_lucky_spoof_frame(tmp_path, monkeypatch):
+    """If 1 of 3 frames gets a lucky 0.97 score on a phone spoof but another scores 0.24, min() rejects it."""
+    monkeypatch.setattr(gateway, "EMBEDDINGS_FILE", tmp_path / "emb.json")
+    monkeypatch.setattr(gateway, "FAKE_EMBED", False)
+    monkeypatch.setattr(gateway, "LIVE_FRAMES", 3)
+    monkeypatch.setattr(gateway, "LIVE_PASS", 0.95)
+    monkeypatch.setattr(gateway, "LIVENESS_URL", "")
+    scores = iter([0.97, 0.24, 0.54, 0.99, 0.98, 0.99])
+
+    def fake_analyze(_frame):
+        return [1.0, 0.0, 0.0], next(scores), "crop", None
+
+    monkeypatch.setattr(gateway, "_analyze_frame", fake_analyze)
+    sent = []
+
+    async def go():
+        gw = gateway.Gateway()
+        gw.waiting = {4}
+        gw.known = {4: [[1.0, 0.0, 0.0]]}
+        gw.client = object()
+
+        async def pub(topic, payload, **_):
+            sent.append((topic, payload))
+        gw.pub = pub
+
+        # Attempt 1: phone spoof [0.97, 0.24, 0.54] -> min=0.24 -> fail
+        await gw.attempt("f1", extra_frames=["f2", "f3"])
+        # Attempt 2: real face [0.99, 0.98, 0.99] -> min=0.98 -> pass
+        await gw.attempt("f4", extra_frames=["f5", "f6"])
+
+    asyncio.run(go())
+    faces = [p for t, p in sent if t.endswith("/face")]
+    assert faces[0]["liveness"]["result"] == "fail" and faces[0]["liveness"]["score"] == 0.24
+    assert faces[0]["liveness"]["frame_scores"] == [0.97, 0.24, 0.54]
+    assert faces[1]["liveness"]["result"] == "pass" and faces[1]["liveness"]["score"] == 0.98
 
 
