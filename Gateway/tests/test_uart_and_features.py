@@ -257,6 +257,14 @@ def test_tui_bench_end_to_end_esp32_sensors_and_web_unlock():
         assert [p["closed"] for p in doors_sent] == [False, True]
         tels = [p for t, p in sent if t == "locker/node/telemetry"]
         assert tels[-1]["weight_g"]["1"] == 500 and tels[-1]["locks"]["c1_out"] == "locked"
+
+        # 4. User adjusts tare offset by +150 g in TUI -> net weight sent to web drops to 350 g; UART TARE zeroes net weight
+        b.adjust_tare(0, 150)
+        await b.step_async(now=3.6)
+        assert sent[-1][1]["weight_g"]["1"] == 350
+        b.link.tare(0)
+        await b.step_async(now=4.7)
+        assert sent[-1][1]["weight_g"]["1"] == 0 and b.sim.tare_g[0] == 500
     try:
         asyncio.run(go())
     finally:

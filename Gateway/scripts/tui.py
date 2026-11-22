@@ -180,14 +180,24 @@ class Bench:
         self.log(f"ESP32 Reed [{node.DOORS[idx]}] -> {'CLOSED' if new_closed else 'OPEN'}")
 
     def adjust_weight(self, slot: int, delta_g: int):
-        """Change virtual ESP32 load cell reading for `slot` (0 or 1) by `delta_g` grams."""
+        """Change virtual ESP32 raw load cell reading for `slot` (0 or 1) by `delta_g` grams."""
         if not self.sim:
             return self.log("Load cell simulation requires virtual ESP32")
         self.sim.set_weight(slot, max(0, self.sim.weights[slot] + delta_g))
         self.sim.tick()
         if self.link:
             self.link.step()
-        self.log(f"ESP32 Load Cell [Slot {slot + 1}] -> {self.sim.weights[slot]} g")
+        self.log(f"ESP32 Load Cell [Slot {slot + 1}] raw={self.sim.weights[slot]}g tare={self.sim.tare_g[slot]}g -> net={self.sim.net_weight(slot)}g")
+
+    def adjust_tare(self, slot: int, delta_g: int):
+        """Change virtual ESP32 tare offset for `slot` (0 or 1) by `delta_g` grams."""
+        if not self.sim:
+            return self.log("Tare simulation requires virtual ESP32")
+        self.sim.set_tare(slot, self.sim.tare_g[slot] + delta_g)
+        self.sim.tick()
+        if self.link:
+            self.link.step()
+        self.log(f"ESP32 Tare [Slot {slot + 1}] tare={self.sim.tare_g[slot]}g (raw={self.sim.weights[slot]}g -> net={self.sim.net_weight(slot)}g)")
 
     def toggle_door_lock(self, idx: int):
         """Send UART CMD unlock/lock from Pi to ESP32 for door `idx`."""
@@ -302,11 +312,15 @@ def draw(stdscr, b: Bench):
             b.toggle_door_lock({"!": 0, "@": 1, "#": 2, "$": 3}[chr(ch)])
         elif ch == ord("w"): b.adjust_weight(0, 250)
         elif ch == ord("s"): b.adjust_weight(0, -250)
+        elif ch == ord("e"): b.adjust_tare(0, 50)
+        elif ch == ord("d"): b.adjust_tare(0, -50)
         elif ch == ord("o"): b.adjust_weight(1, 250)
         elif ch == ord("k"): b.adjust_weight(1, -250)
+        elif ch == ord("i"): b.adjust_tare(1, 50)
+        elif ch == ord("j"): b.adjust_tare(1, -50)
         elif ch == ord("t"):
             if b.link and hasattr(b.link, "tare"):
-                b.log(f"Tare over UART: slot1={b.link.tare(0)}, slot2={b.link.tare(1)}")
+                b.log(f"Tare over UART (zero net weight): slot1={b.link.tare(0)}, slot2={b.link.tare(1)}")
         elif ch == ord("c"):
             b.log(f"Calibrated IMU: {b.imu.calibrate()}" if b.imu else "MPU6050 not active")
         elif ch == ord("l"): b.cycle_matrix()
@@ -314,7 +328,7 @@ def draw(stdscr, b: Bench):
         elif ch == ord("a"):
             b.auto_face = not b.auto_face
             b.log(f"Auto-face: {'ON' if b.auto_face else 'OFF'}")
-        elif ch == ord("e"): b.run_face_once(enroll=True)
+        elif ch == ord("n"): b.run_face_once(enroll=True)
         elif ch in (ord("+"), ord("=")): b.enroll_uid += 1; b.log(f"Enroll user_id = {b.enroll_uid}")
         elif ch == ord("-"): b.enroll_uid = max(1, b.enroll_uid - 1); b.log(f"Enroll user_id = {b.enroll_uid}")
         elif ch == ord("x"): gateway.save_known({}); b.gw.known = {}; b.log("Cleared embeddings.json")
@@ -330,8 +344,8 @@ def draw(stdscr, b: Bench):
         mqtt_tag = f"CONNECTED ({gateway.MQTT_HOST})" if b.gw.client else f"OFFLINE ({gateway.MQTT_HOST})"
         put(0, 0, f"=== Anti-Fanum Tax Vault: End-to-End Pi + UART ESP32 + Cloud TUI ===  MQTT: {mqtt_tag}",
             curses.color_pair(1 if b.gw.client else 2) | curses.A_BOLD)
-        put(1, 0, "ESP32 Sim: [1-4] Open/Close Reed c1_out..c2_in  [w/s] Slot1 +-250g  [o/k] Slot2 +-250g  [!@#$] Pi CMD Unlock 1-4  [t] Tare")
-        put(2, 0, "Pi / AI:   [f] Face try  [a] Auto-face  [e] Enroll  [+/-] UserID  [x] Wipe  [c] Calib IMU  [l] Matrix  [m] FakeAI  [q] Quit")
+        put(1, 0, "ESP32 Sim: [1-4] Reed c1_out..c2_in  [w/s] Slot1 Raw +-250g  [e/d] Slot1 Tare +-50g  [o/k] Slot2 Raw +-250g  [i/j] Slot2 Tare +-50g")
+        put(2, 0, "Actions:   [t] UART Tare=Raw  [!@#$] Unlock 1-4  [f] Face  [a] AutoFace  [n] Enroll [+/-] UID [x] Wipe [c] IMU [l] Matrix [q] Quit")
 
         put(4, 0, "[ Pi Gateway Sensors & Matrix ]", curses.A_BOLD)
         put(5, 2, f"PIR (GPIO {hardware.PIR_PIN or '-'}):    RAW={'1' if b.pir_raw else '0'}  PRESENT={b.present}",
@@ -354,8 +368,10 @@ def draw(stdscr, b: Bench):
         put(10, 0, f"[ ESP32 Node over UART COBS+CRC16 ({uart_name}, fw={getattr(b.link, 'fw', '?')}) ]", curses.A_BOLD)
         if b.node_snap:
             w, d, lk = b.node_snap.get("weight_g", {}), b.node_snap.get("doors", {}), b.node_snap.get("locks", {})
-            leds = getattr(b.sim, "leds", [(0, 0), (0, 0)]) if b.sim else [(0, 0), (0, 0)]
-            put(11, 2, f"Load Cells:  Slot 1 = {w.get('1', 0):4} g (LED={leds[0][0]})   |   Slot 2 = {w.get('2', 0):4} g (LED={leds[1][0]})")
+            raw_w = getattr(b.sim, "weights", [0, 0]) if b.sim else [w.get("1", 0), w.get("2", 0)]
+            tare_w = getattr(b.sim, "tare_g", [0, 0]) if b.sim else [0, 0]
+            put(11, 2, f"Slot 1: raw={raw_w[0]:4}g  tare={tare_w[0]:4}g -> net={w.get('1', 0):4}g (sent to web)  |  "
+                       f"Slot 2: raw={raw_w[1]:4}g  tare={tare_w[1]:4}g -> net={w.get('2', 0):4}g")
             for i, dn in enumerate(node.DOORS):
                 reed_s = "CLOSED" if d.get(dn, True) else "OPEN  "
                 servo_s = lk.get(dn, "locked").upper()

@@ -268,7 +268,8 @@ class VirtualEsp32:
         os.set_blocking(self.fd, False)
         self.rx_buf = bytearray()
         self.tx_seq, self.last_rx_seq = 0, 0
-        self.weights = [0, 0]                   # slot 1, slot 2 grams
+        self.weights = [0, 0]                   # slot 1, slot 2 raw load cell grams
+        self.tare_g = [0, 0]                    # slot 1, slot 2 tare offset grams (net sent = weights - tare_g)
         self.doors = [True, True, True, True]   # True = closed
         self.locks = [True, True, True, True]   # True = locked (servo latch)
         self.opened = [False, False, False, False]
@@ -310,6 +311,13 @@ class VirtualEsp32:
         self.weights[slot] = max(-32768, min(32767, int(grams)))
         self.last_state_at = 0.0
 
+    def set_tare(self, slot: int, grams: int):
+        self.tare_g[slot] = max(-32768, min(32767, int(grams)))
+        self.last_state_at = 0.0
+
+    def net_weight(self, slot: int) -> int:
+        return max(-32768, min(32767, self.weights[slot] - self.tare_g[slot]))
+
     def tick(self, now: float | None = None):
         now = time.monotonic() if now is None else now
         try:
@@ -335,7 +343,7 @@ class VirtualEsp32:
             self.last_state_at = now
             closed_bits = sum((1 << i) for i, c in enumerate(self.doors) if c)
             locked_bits = sum((1 << i) for i, l in enumerate(self.locks) if l)
-            self._send(T_STATE, struct.pack("<hhBBB", self.weights[0], self.weights[1], closed_bits, locked_bits, self.faults))
+            self._send(T_STATE, struct.pack("<hhBBB", self.net_weight(0), self.net_weight(1), closed_bits, locked_bits, self.faults))
 
     def _on_frame(self, raw: bytes, now: float):
         try:
@@ -370,7 +378,8 @@ class VirtualEsp32:
         elif ftype == T_TARE and payload[0] < 2:
             s = payload[0]
             if self.doors[s * 2] and self.doors[s * 2 + 1]:
-                self.weights[s] = 0
+                self.tare_g[s] = self.weights[s]
+                self.last_state_at = 0.0
 
     def loop(self):
         while not self._closed:
