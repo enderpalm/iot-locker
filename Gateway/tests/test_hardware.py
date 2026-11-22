@@ -1,6 +1,9 @@
 import math
 
-from hardware import MOTION_ALERT_COOLDOWN_S, MOTION_CONFIRM_S, MOTION_WINDOW_S, TICK_S, camera_should_wake, motion_alert_due
+from hardware import (
+    MOTION_ALERT_COOLDOWN_S, MOTION_CONFIRM_S, MOTION_WINDOW_S, TICK_S,
+    camera_should_wake, fill_light_should_be_on, motion_alert_due,
+)
 
 
 def test_camera_wakes_only_for_a_person_with_parcels_waiting():
@@ -45,3 +48,13 @@ def test_once_per_visit_and_not_within_the_cooldown():
     assert not motion_alert_due(ticks(MOTION_CONFIRM_S), NOW, DARK, alerted_this_visit=True, last_alert=-math.inf)
     assert not motion_alert_due(ticks(MOTION_CONFIRM_S), NOW, DARK, False, last_alert=NOW - MOTION_ALERT_COOLDOWN_S + 1)
     assert motion_alert_due(ticks(MOTION_CONFIRM_S), NOW, DARK, False, last_alert=NOW - MOTION_ALERT_COOLDOWN_S)
+
+
+def test_fill_light_wakes_in_dark_and_latches_without_strobe():
+    assert not fill_light_should_be_on(awake=False, lux=DARK, was_on=False)     # camera asleep
+    assert not fill_light_should_be_on(awake=True, lux=BRIGHT, was_on=False)    # room already bright
+    assert not fill_light_should_be_on(awake=True, lux=None, was_on=False)      # no BH1750 reading yet
+    assert fill_light_should_be_on(awake=True, lux=DARK, was_on=False)          # dark + camera awake -> ON
+    assert fill_light_should_be_on(awake=True, lux=BRIGHT, was_on=True)         # latched ON even if lux rises
+    assert not fill_light_should_be_on(awake=False, lux=DARK, was_on=True)      # turns OFF when camera sleeps
+

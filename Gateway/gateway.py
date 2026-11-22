@@ -51,15 +51,21 @@ async def safe_pub(gw, topic: str, payload: dict, retain: bool = False, qos: int
 # ---- MQTT gateway client & face flows ---------------------------------------
 class Gateway:
     def __init__(self):
-        self.client, self.node, self.matrix, self.cam = None, None, None, None
+        self.client, self.node, self.matrix, self.cam, self.fill_led = None, None, None, None, None
         self.cam_lock = asyncio.Lock()
         self.waiting: set[int] = set()
         self.known = inference.load_known()
         self.deleted_at: dict[int, float] = {}
         self.attempt_no, self.paused_until = 0, 0.0
-        self.present, self.lux, self.lux_dark = False, None, hardware.LUX_DARK
+        self.present, self.lux, self.lux_dark, self.fill_on = False, None, hardware.LUX_DARK, False
         self.capturing, self.camera_ok = False, False
         self.last_ai: dict = {"status": "idle", "latency_ms": 0}
+
+    def set_fill_led(self, on: bool):
+        if self.fill_led is None or on == self.fill_on:
+            return
+        self.fill_led.on() if on else self.fill_led.off()
+        self.fill_on = on
 
     def save(self):
         inference.save_known(self.known)
@@ -79,11 +85,11 @@ class Gateway:
             log.info("feedback: %s (compartment %s)", res, comp)
             if res == "unlocked":
                 if self.matrix:
-                    self.matrix.show(f"slot_{comp}" if comp in (1, 2) else "check", hold_s=5.0)
+                    self.matrix.show(f"slot_{comp}" if comp in (1, 2) else "unlocked", hold_s=7.5)
                 if self.node and comp in (1, 2):
                     await self.node.led(comp - 1, 3, hold_s=5)
             elif res == "denied" and self.matrix:
-                self.matrix.show("cross", hold_s=3.0)
+                self.matrix.show("denied", hold_s=4.0)
         elif topic == f"{T}/enroll/cmd":
             cmd = m.get("cmd")
             if cmd == "fetch":
@@ -146,8 +152,11 @@ class Gateway:
                 return out
             if not hardware.CAMERA:
                 return []
-            close = None
+            close, temp_fill = None, False
             try:
+                if not self.fill_on and self.lux is not None and self.lux < self.lux_dark:
+                    self.set_fill_led(True)
+                    temp_fill = True
                 grab, close = await asyncio.wait_for(asyncio.to_thread(hardware.open_camera), timeout=timeout_s)
                 out = [f for _ in range(n) if (f := await asyncio.wait_for(asyncio.to_thread(grab), timeout=timeout_s))]
                 self.camera_ok = bool(out)
@@ -162,6 +171,8 @@ class Gateway:
                         await asyncio.wait_for(asyncio.to_thread(close), timeout=2.0)
                     except Exception:
                         pass
+                if temp_fill:
+                    self.set_fill_led(False)
 
     async def grab_frame(self, timeout_s: float = 5.0) -> str | None:
         frames = await self.grab_frames(1, timeout_s=timeout_s)
@@ -174,6 +185,8 @@ class Gateway:
             return await self.progress(m, "failed", stored=0, reason="not_built")
         started, uid, target, close_fn = time.monotonic(), m["user_id"], max(1, min(10, int(m.get("frames", 5)))), None
         self.capturing = True
+        if self.matrix:
+            self.matrix.show("enroll", hold_s=15.0)
         try:
             if grab_fn is None:
                 async with self.cam_lock:
@@ -229,6 +242,8 @@ class Gateway:
         self.attempt_no += 1
         attempt_id = str(uuid.uuid4())
         best, score, match, compared = inference.decide(emb, self.waiting, self.known, inference.MATCH_THRESHOLD)
+        if match and self.matrix:
+            self.matrix.show("checking")
         frame_scores = [live_score] if live_score is not None else []
         if match and live_score is not None and inference.LIVE_FRAMES > 1:
             more = list(extra_frames) if extra_frames is not None else (
@@ -263,6 +278,10 @@ class Gateway:
             await self.pub("locker/alert/face_failures",
                            {"type": "face_failures", "door": None, "detail": f"{MAX_ATTEMPTS} failed attempts, use the link"})
             self.paused_until = time.monotonic() + PAUSE_S
+            if self.matrix:
+                self.matrix.show("lockout", hold_s=PAUSE_S)
+        elif not ok and self.matrix:
+            self.matrix.show("denied" if match else "nomatch", hold_s=2.5)
         if final:
             self.attempt_no = 0
         return final
@@ -423,8 +442,10 @@ class Node:
 
 
 async def sense_loop(gw: Gateway):
-    """Poll RPi PIR + BH1750 + MAX7219 + PiCamera2 and publish presence, light, and dark-motion alerts."""
+    """Poll RPi PIR + BH1750 + MAX7219 + fill-light relay + PiCamera2 and publish presence, light, and dark-motion alerts."""
     pir, light = hardware.open_pir(), hardware.open_light()
+    if gw.fill_led is None:
+        gw.fill_led = hardware.open_fill_led()
     if gw.matrix is None:
         gw.matrix = hardware.open_matrix()
     if not hardware.CAMERA:
@@ -432,62 +453,82 @@ async def sense_loop(gw: Gateway):
     present, last_seen, session_done = False, -math.inf, False
     lux, next_light, light_retry_at, cam = None, 0.0, 0.0, None
     active, prev, alerted, last_alert = deque(), time.monotonic(), False, -math.inf
-    while True:
-        try:
-            now = time.monotonic()
-            dt, prev = min(now - prev, 1.0), now
-            if pir and pir.is_active:
-                last_seen = now
-                active.append((now, dt))
-            while active and active[0][0] <= now - hardware.MOTION_WINDOW_S:
-                active.popleft()
-            if (now - last_seen < hardware.PIR_HOLD_S) != present:
-                present = not present
-                gw.present = present
-                session_done, alerted = session_done and present, alerted and present
-                await safe_pub(gw, f"{T}/presence", {"present": present}, qos=0)
+    try:
+        while True:
+            try:
+                now = time.monotonic()
+                dt, prev = min(now - prev, 1.0), now
+                if pir and pir.is_active:
+                    last_seen = now
+                    active.append((now, dt))
+                while active and active[0][0] <= now - hardware.MOTION_WINDOW_S:
+                    active.popleft()
+                if (now - last_seen < hardware.PIR_HOLD_S) != present:
+                    present = not present
+                    gw.present = present
+                    session_done, alerted = session_done and present, alerted and present
+                    await safe_pub(gw, f"{T}/presence", {"present": present}, qos=0)
 
-            awake = hardware.camera_should_wake(present, gw.waiting, now < gw.paused_until, session_done, gw.capturing) and bool(hardware.CAMERA)
-            lock = gw.cam_lock or contextlib.nullcontext()
-            if awake and cam is None:
-                try:
+                awake = hardware.camera_should_wake(present, gw.waiting, now < gw.paused_until, session_done, gw.capturing) and bool(hardware.CAMERA)
+                # Turn fill light ON before camera opens so AE/AWB warmup sees the lit face; latch ON until sleep.
+                gw.set_fill_led(hardware.fill_light_should_be_on(awake, lux, gw.fill_on))
+                lock = gw.cam_lock or contextlib.nullcontext()
+                if awake and cam is None:
+                    try:
+                        async with lock:
+                            cam, gw.camera_ok = await asyncio.to_thread(hardware.open_camera), True
+                            gw.cam = cam
+                    except Exception:
+                        log.warning("camera open failed; marking camera down")
+                        cam, gw.camera_ok = None, False
+                elif not awake and cam:
                     async with lock:
-                        cam, gw.camera_ok = await asyncio.to_thread(hardware.open_camera), True
-                        gw.cam = cam
-                except Exception:
-                    log.warning("camera open failed; marking camera down")
-                    cam, gw.camera_ok = None, False
-            elif not awake and cam:
-                async with lock:
-                    cam[1](); cam = gw.cam = None
+                        cam[1](); cam = gw.cam = None
 
-            if gw.matrix:
-                gw.matrix.show("face" if awake else "clear", now=now)
+                if gw.matrix:
+                    if not gw.client:
+                        state = "offline"
+                    elif gw.capturing:
+                        state = "enroll"
+                    elif now < gw.paused_until:
+                        state = "lockout"
+                    elif awake:
+                        state = "looking"
+                    elif present and not gw.waiting:
+                        state = "empty"
+                    elif present:
+                        state = "motion"
+                    else:
+                        state = "idle"
+                    gw.matrix.show(state, now=now)
 
-            if light and now >= max(next_light, light_retry_at):
-                try:
-                    lux = await asyncio.to_thread(light)
-                    gw.lux, gw.lux_dark, next_light = lux, hardware.LUX_DARK, now + hardware.LIGHT_EVERY_S
-                    await safe_pub(gw, f"{T}/light", {"lux": round(lux, 1)}, qos=0)
-                except OSError:
-                    log.warning("BH1750 read failed; retrying in 10 s")
-                    light_retry_at, lux, gw.lux = now + 10.0, None, None
+                # Pause ambient lux reads while fill LED is ON so its own light does not skew lux or after-hours alerts.
+                if light and not gw.fill_on and now >= max(next_light, light_retry_at):
+                    try:
+                        lux = await asyncio.to_thread(light)
+                        gw.lux, gw.lux_dark, next_light = lux, hardware.LUX_DARK, now + hardware.LIGHT_EVERY_S
+                        await safe_pub(gw, f"{T}/light", {"lux": round(lux, 1)}, qos=0)
+                    except OSError:
+                        log.warning("BH1750 read failed; retrying in 10 s")
+                        light_retry_at, lux, gw.lux = now + 10.0, None, None
 
-            if gw.client and hardware.motion_alert_due(active, now, lux, alerted, last_alert):
-                await safe_pub(gw, "locker/alert/after_hours_motion", {
-                    "type": "after_hours_motion", "door": None,
-                    "detail": f"motion for {hardware.MOTION_CONFIRM_S:g} s in the dark ({lux:.0f} lux)"})
-                alerted, last_alert = True, now
+                if gw.client and hardware.motion_alert_due(active, now, lux, alerted, last_alert):
+                    await safe_pub(gw, "locker/alert/after_hours_motion", {
+                        "type": "after_hours_motion", "door": None,
+                        "detail": f"motion for {hardware.MOTION_CONFIRM_S:g} s in the dark ({lux:.0f} lux)"})
+                    alerted, last_alert = True, now
 
-            if cam and gw.client and not gw.capturing:
-                async with lock:
-                    frame = await asyncio.to_thread(cam[0]) if cam else None
-                if frame and await gw.attempt(frame):
-                    session_done = True
-        except Exception:
-            log.exception("hardware tick failed")
-            await asyncio.sleep(1)
-        await asyncio.sleep(hardware.TICK_S)
+                if cam and gw.client and not gw.capturing:
+                    async with lock:
+                        frame = await asyncio.to_thread(cam[0]) if cam else None
+                    if frame and await gw.attempt(frame):
+                        session_done = True
+            except Exception:
+                log.exception("hardware tick failed")
+                await asyncio.sleep(1)
+            await asyncio.sleep(hardware.TICK_S)
+    finally:
+        gw.set_fill_led(False)
 
 
 async def watchdog_loop():

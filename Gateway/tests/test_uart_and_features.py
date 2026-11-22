@@ -401,3 +401,34 @@ def test_direct_gemini_liveness_parses_spoof_verdict(monkeypatch):
     assert res["reason"] == "face shown on phone screen"
 
 
+def test_matrix_animations_load_orient_and_hold():
+    writes = []
+    m = hardware.MatrixDisplay(writes.append, brightness=6, animate=False)
+    assert {"idle", "motion", "empty", "looking", "checking", "unlocked", "slot_2", "denied", "nomatch", "lockout", "enroll", "offline"} <= set(hardware.MATRIX_ANIMS)
+    # Compact 64-bit hex format (16 hex chars per frame)
+    assert all(len(f) == 16 for f in hardware.MATRIX_ANIMS["slot_2"]["frames"])
+    assert hardware.unpack_rows(0x00010386CC783000, rotate=0, flip=False) == (0x00, 0x01, 0x03, 0x86, 0xCC, 0x78, 0x30, 0x00)
+    # 90-deg CW rotation moves top-left pixel (0x8000000000000000) to top-right (0x0100000000000000)
+    assert hardware.unpack_rows(0x8000000000000000, rotate=1, flip=False) == (0x01, 0, 0, 0, 0, 0, 0, 0)
+    m.show("slot_2", hold_s=5.0, now=10.0)
+    assert m.current == "slot_2" and len(m._seq) == 58
+    # Background idle must not interrupt a held unlocked animation
+    m.show("idle", now=11.0)
+    assert m.current == "slot_2"
+    m.show("idle", now=16.0)
+    assert m.current == "idle"
+
+
+def test_imu_ignores_asleep_zero_vector_instead_of_false_shake(tmp_path):
+    """A sleeping/browned-out MPU6050 returns (0,0,0); must return None, not tilt=0 + shake=True."""
+    readings = iter([(0.0, 0.0, 0.0), (0.0, 0.0, 1.0)])
+    imu = hardware.ImuSensor(lambda: next(readings), baseline_file=tmp_path / "imu.json")
+    assert imu.sample(now=10.0) is None
+    assert imu.baseline is None
+    # Backs off for 10 s, then recovers cleanly once awake
+    assert imu.sample(now=15.0) is None
+    assert imu.sample(now=21.0) == (0.0, False)
+    assert imu.baseline == (0.0, 0.0, 1.0)
+
+
+

@@ -119,7 +119,7 @@ TMP=$(mktemp -d)
 BACKUP=$(mktemp -d)
 trap 'rm -rf "$TMP" "$BACKUP"' EXIT
 
-cp -a gateway.py inference.py node.py hardware.py dev.py pyproject.toml uv.lock scripts .version "$BACKUP/" 2>/dev/null || true
+cp -a gateway.py inference.py node.py hardware.py dev.py matrix_frames.json pyproject.toml uv.lock scripts .version "$BACKUP/" 2>/dev/null || true
 
 git -C "$TMP" init -q
 git -C "$TMP" remote add origin "$REPO_SSH"
@@ -130,6 +130,7 @@ Gateway/inference.py
 Gateway/node.py
 Gateway/hardware.py
 Gateway/dev.py
+Gateway/matrix_frames.json
 Gateway/pyproject.toml
 Gateway/uv.lock
 Gateway/.env.example

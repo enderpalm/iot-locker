@@ -185,6 +185,7 @@ def run_textual(sock_path: str = DEFAULT_SOCK):
             pir_st = "[green]HIGH (PRESENT)[/green]" if s["present"] else "[dim]LOW (idle)[/dim]"
             lux = s["lux"]
             lux_st = f"{lux:6.1f} lux ({'[yellow]DARK[/yellow]' if lux < s['lux_dark'] else '[green]BRIGHT[/green]'})" if lux is not None else "OFF"
+            fill_st = f"  |  LED(GPIO {s['fill_led_pin']}): {'[yellow]ON[/yellow]' if s.get('fill_on') else '[dim]OFF[/dim]'}" if s.get("fill_led_pin") else ""
             tilt, shake = s.get("tilt_deg"), s.get("shake", False)
             imu_st = (f"[red]TILT={tilt:.1f}° SHAKE={shake}[/red]"
                       if ((tilt or 0) >= s.get("tilt_alert_deg", 20.0) or shake)
@@ -192,7 +193,7 @@ def run_textual(sock_path: str = DEFAULT_SOCK):
             ai = s.get("last_ai") or {}
             pi_txt = (
                 f"[bold]Pi Gateway (service)[/bold]  MQTT: {mqtt_st}\n"
-                f"PIR (GPIO {s.get('pir_pin') or '-'}): {pir_st}  |  BH1750: {lux_st}\n"
+                f"PIR (GPIO {s.get('pir_pin') or '-'}): {pir_st}  |  BH1750: {lux_st}{fill_st}\n"
                 f"MPU6050: {imu_st}\n"
                 f"Waiting owners (from Web): [cyan]{s.get('waiting', [])}[/cyan]  |  Enrolled: {s.get('enrolled', [])} (target UID={self.enroll_uid})\n"
                 f"AI ({s.get('camera') or 'off'}, auto={self.auto_face}): [bold]{ai.get('status', 'idle')}[/bold] "
@@ -223,10 +224,11 @@ def run_textual(sock_path: str = DEFAULT_SOCK):
                 esp_txt = f"[bold]ESP32 UART ({s.get('uart_dev')})[/bold]\n[yellow]Waiting for STATE frame...[/yellow]"
             self.query_one("#esp-box", Static).update(esp_txt)
 
-            icon = s.get("matrix_icon", "clear")
-            color = "red" if icon == "cross" else "green"
+            icon = s.get("matrix_icon", "idle")
+            rows = s.get("matrix_rows") or hardware.unpack_rows(hardware.MATRIX_ICONS.get(icon, 0))
+            color = "red" if icon in ("cross", "denied", "lockout", "offline") else ("yellow" if icon in ("nomatch", "checking", "enroll") else "green")
             grid = [f"[bold]MAX7219 ({icon})[/bold]"]
-            for rb in hardware.MATRIX_ICONS.get(icon, hardware.MATRIX_ICONS["clear"]):
+            for rb in rows:
                 grid.append(f"[{color}]" + "".join("██" if (rb >> (7 - bit)) & 1 else "··" for bit in range(8)) + f"[/{color}]")
             self.query_one("#mat-box", Static).update("\n".join(grid))
 

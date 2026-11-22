@@ -1,35 +1,63 @@
 """RPi-attached hardware: PIR, BH1750 light sensor, MPU6050 IMU, MAX7219 8x8 matrix, and Pi Camera (picamera2).
 Pure hardware drivers & decisions (no MQTT). Hardware libraries are imported lazily inside open_*()."""
-import base64, io, json, logging, math, os, struct, time
+import base64, io, json, logging, math, os, struct, threading, time
 from pathlib import Path
 
 e = os.environ.get
 PIR_PIN, PIR_HOLD_S = e("PIR_PIN", ""), float(e("PIR_HOLD_S", "5"))
 LIGHT_I2C_ADDR, LIGHT_EVERY_S, LUX_DARK = e("LIGHT_I2C_ADDR", ""), float(e("LIGHT_EVERY_S", "5")), float(e("LUX_DARK", "50"))
+LIGHT_LED_PIN, LIGHT_LED_ACTIVE_HIGH = e("LIGHT_LED_PIN", ""), e("LIGHT_LED_ACTIVE_HIGH", "0") == "1"
 IMU_I2C_ADDR, IMU_BASELINE_FILE = e("IMU_I2C_ADDR", ""), Path(e("IMU_BASELINE_FILE", "imu_baseline.json"))
 SHAKE_G = float(e("SHAKE_G", "0.5"))
 MOTION_CONFIRM_S, MOTION_WINDOW_S = float(e("MOTION_CONFIRM_S", "3")), float(e("MOTION_WINDOW_S", "10"))
 MOTION_ALERT_COOLDOWN_S = float(e("MOTION_ALERT_COOLDOWN_S", "300"))
 CAMERA, CAMERA_ROTATE = e("CAMERA", ""), int(e("CAMERA_ROTATE", "0"))
 MATRIX_SPI, MATRIX_BRIGHTNESS = e("MATRIX_SPI", ""), int(e("MATRIX_BRIGHTNESS", "3"))
+MATRIX_ROTATE, MATRIX_FLIP = int(e("MATRIX_ROTATE", "0")), e("MATRIX_FLIP") == "1"
 TICK_S = 0.2
 
 log = logging.getLogger("hardware")
 
+# Fallback static icons as compact 64-bit bitmaps (1 byte per row, MSB = left pixel)
 MATRIX_ICONS = {
-    "clear":  (0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00),
-    "face":   (0x3C, 0x42, 0xA5, 0x81, 0xA5, 0x99, 0x42, 0x3C),
-    "check":  (0x00, 0x01, 0x03, 0x86, 0xCC, 0x78, 0x30, 0x00),
-    "cross":  (0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81),
-    "slot_1": (0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00),
-    "slot_2": (0x3C, 0x66, 0x06, 0x1C, 0x30, 0x60, 0x7E, 0x00),
+    "clear":  0x0000000000000000,
+    "face":   0x3C42A581A599423C,
+    "check":  0x00010386CC783000,
+    "cross":  0x8142241818244281,
+    "slot_1": 0x1838181818187E00,
+    "slot_2": 0x3C66061C30607E00,
 }
+MATRIX_ALIASES = {"clear": "idle", "face": "looking", "check": "unlocked", "cross": "denied", "slot_1": "unlocked"}
+_BLANK = (0,) * 8
+
+
+def _load_matrix_anims() -> dict[str, dict]:
+    p = Path(__file__).resolve().parent / "matrix_frames.json"
+    return json.loads(p.read_text()) if p.exists() else {}
+
+
+MATRIX_ANIMS = _load_matrix_anims()
+
+
+def unpack_rows(frame: int | str, rotate: int = MATRIX_ROTATE, flip: bool = MATRIX_FLIP) -> tuple[int, ...]:
+    """Decode a 64-bit hex/int 8x8 bitmap into 8 row bytes with optional 90-deg CW rotation and mirror flip."""
+    rows = list(frame.to_bytes(8, "big") if isinstance(frame, int) else bytes.fromhex(frame.removeprefix("0x")))
+    for _ in range(rotate % 4):
+        rows = [sum(((rows[7 - c] >> (7 - r)) & 1) << (7 - c) for c in range(8)) for r in range(8)]
+    if flip:
+        rows = [int(f"{r:08b}"[::-1], 2) for r in rows]
+    return tuple(rows)
 
 
 # ---- pure decisions (tested in tests/test_hardware.py) ----------------------
 def camera_should_wake(present: bool, waiting: set[int], paused: bool, session_done: bool,
                        capturing: bool = False) -> bool:
     return True if capturing else (present and bool(waiting) and not paused and not session_done)
+
+
+def fill_light_should_be_on(awake: bool, lux: float | None, was_on: bool) -> bool:
+    """Turn fill-light relay ON when camera wakes in the dark; latch ON until camera sleeps (prevents BH1750 strobe)."""
+    return awake and (was_on or (lux is not None and lux < LUX_DARK))
 
 
 def motion_alert_due(active: list[tuple[float, float]], now: float, lux: float | None,
@@ -41,11 +69,22 @@ def motion_alert_due(active: list[tuple[float, float]], now: float, lux: float |
 
 # ---- devices ----------------------------------------------------------------
 class MatrixDisplay:
-    def __init__(self, xfer, brightness: int = MATRIX_BRIGHTNESS):
-        self._xfer, self.current, self.hold_until = xfer, "clear", 0.0
-        for reg, val in ((0x09, 0x00), (0x0A, max(0, min(15, brightness))), (0x0B, 0x07), (0x0C, 0x01), (0x0F, 0x00)):
+    """MAX7219 8x8 SPI matrix with smooth multi-frame animations + brightness transitions (matrix_frames.json)."""
+    _BG_STATES = {"clear", "idle", "motion", "empty", "face", "looking", "offline"}
+
+    def __init__(self, xfer, brightness: int = MATRIX_BRIGHTNESS, *, animate: bool = False):
+        self._xfer, self._brightness = xfer, max(1, min(15, brightness))
+        self._lock, self._wake = threading.Lock(), threading.Event()
+        self.current, self.hold_until = "idle", 0.0
+        self.rows: tuple[int, ...] = _BLANK
+        self._seq: list[tuple[int, ...]] = [self.rows]
+        self._dims: list[float] = [1.0]
+        self._ms, self._loop, self._intro_len, self._idx = 85, True, 0, 0
+        for reg, val in ((0x09, 0x00), (0x0A, self._brightness), (0x0B, 0x07), (0x0C, 0x01), (0x0F, 0x00)):
             self._send(reg, val)
-        self.show("clear")
+        self.show("idle")
+        if animate:
+            threading.Thread(target=self._play_loop, daemon=True, name="max7219").start()
 
     def _send(self, reg: int, val: int):
         try:
@@ -53,15 +92,54 @@ class MatrixDisplay:
         except OSError:
             pass
 
+    def _draw(self, rows: tuple[int, ...], dim: float):
+        if dim < 0.05:
+            rows = _BLANK
+        self._send(0x0A, max(0, min(15, round(min(dim, 1.0) * self._brightness))))
+        for i, row in enumerate(rows, start=1):
+            self._send(i, row)
+        self.rows = rows
+
     def show(self, icon: str, hold_s: float = 0.0, now: float | None = None):
         now = time.monotonic() if now is None else now
-        if hold_s == 0.0 and now < self.hold_until and icon in ("clear", "face"):
-            return
-        for i, row in enumerate(MATRIX_ICONS.get(icon, MATRIX_ICONS["clear"]), start=1):
-            self._send(i, row)
-        self.current = icon
-        if hold_s > 0:
-            self.hold_until = now + hold_s
+        with self._lock:
+            if hold_s == 0.0 and now < self.hold_until and icon in self._BG_STATES:
+                return
+            if hold_s > 0:
+                self.hold_until = now + hold_s
+            if icon == self.current and hold_s == 0.0:
+                return
+            self.current = icon
+            key = icon if icon in MATRIX_ANIMS else MATRIX_ALIASES.get(icon, icon)
+            if anim := MATRIX_ANIMS.get(key):
+                raw = anim.get("intro", []) + anim["frames"]
+                self._seq = [unpack_rows(f) for f in raw]
+                self._dims = anim.get("dim") or [1.0]
+                self._ms, self._loop, self._intro_len, self._idx = anim["ms"], anim["loop"], len(anim.get("intro", [])), 0
+            else:
+                self._seq, self._dims, self._ms, self._loop, self._intro_len, self._idx = (
+                    [unpack_rows(MATRIX_ICONS.get(icon, 0))], [1.0], 500, True, 0, 0
+                )
+            self._draw(self._seq[0], self._dims[0])
+            self._wake.set()
+
+    def _play_loop(self):
+        while True:
+            with self._lock:
+                ms = self._ms
+            if self._wake.wait(timeout=ms / 1000.0):
+                self._wake.clear()
+                continue
+            with self._lock:
+                if len(self._seq) <= 1:
+                    continue
+                nxt = self._idx + 1
+                if nxt >= len(self._seq):
+                    if not self._loop:
+                        continue
+                    nxt = self._intro_len
+                self._idx = nxt
+                self._draw(self._seq[nxt], self._dims[nxt % len(self._dims)])
 
 
 def open_matrix() -> MatrixDisplay | None:
@@ -70,7 +148,7 @@ def open_matrix() -> MatrixDisplay | None:
     import spidev
     bus, dev = (int(x) for x in MATRIX_SPI.split(":")) if ":" in MATRIX_SPI else (0, 0)
     spi = spidev.SpiDev(); spi.open(bus, dev); spi.max_speed_hz = 1_000_000
-    return MatrixDisplay(spi.xfer2)
+    return MatrixDisplay(spi.xfer2, animate=True)
 
 
 def tilt_angle_deg(g_now: tuple[float, float, float], g_base: tuple[float, float, float]) -> float:
@@ -81,8 +159,8 @@ def tilt_angle_deg(g_now: tuple[float, float, float], g_base: tuple[float, float
     return round(math.degrees(math.acos(cos_a)), 1)
 
 
-def is_shake(g_now: tuple[float, float, float], shake_g: float = SHAKE_G) -> bool:
-    return abs(math.hypot(*g_now) - 1.0) >= shake_g
+def is_shake(g_now: tuple[float, float, float], shake_g: float = SHAKE_G, ref_g: float = 1.0) -> bool:
+    return abs(math.hypot(*g_now) - ref_g) >= shake_g
 
 
 class ImuSensor:
@@ -108,9 +186,10 @@ class ImuSensor:
             pass
 
     def calibrate(self, samples: int = 10) -> tuple[float, float, float]:
-        n = max(1, samples)
-        readings = [self._read() for _ in range(n)]
-        self._save(tuple(round(sum(col) / n, 4) for col in zip(*readings)))
+        readings = [g for _ in range(max(1, samples)) if (g := self._read()) != (0.0, 0.0, 0.0)]
+        if not readings:
+            raise OSError("MPU6050 returned (0,0,0) — sensor asleep or brownout")
+        self._save(tuple(round(sum(col) / len(readings), 4) for col in zip(*readings)))
         return self.baseline
 
     def sample(self, now: float | None = None) -> tuple[float, bool] | None:
@@ -123,9 +202,13 @@ class ImuSensor:
             log.warning("MPU6050 read failed; retrying in 10 s")
             self.next_retry = now + 10.0
             return None
+        if g == (0.0, 0.0, 0.0):
+            log.warning("MPU6050 returned (0,0,0) (asleep/brownout); retrying in 10 s")
+            self.next_retry = now + 10.0
+            return None
         if self.baseline is None:
             self._save(g)
-        if is_shake(g):
+        if is_shake(g, ref_g=math.hypot(*self.baseline) or 1.0):
             self.last_shake_at = now
         return tilt_angle_deg(g, self.baseline), (now - self.last_shake_at) <= 1.0
 
@@ -135,9 +218,26 @@ def open_imu() -> ImuSensor | None:
         return log.info("IMU_I2C_ADDR empty: no MPU6050 wired")
     from smbus2 import SMBus
     addr, bus = int(IMU_I2C_ADDR, 0), SMBus(1)
-    bus.write_byte_data(addr, 0x6B, 0x00)   # wake MPU6050 (±2 g = 16384 LSB/g)
-    time.sleep(0.05)                        # wait for MEMS oscillator startup
-    return ImuSensor(lambda: tuple(v / 16384.0 for v in struct.unpack(">hhh", bytes(bus.read_i2c_block_data(addr, 0x3B, 6)))))
+
+    def wake():
+        # Accel-only (~0.5 mA vs 3.9 mA with gyros): avoids brownout reset on 3.3V-fed GY-521 LDOs.
+        bus.write_byte_data(addr, 0x6C, 0x07)   # gyros in standby (XG/YG/ZG off)
+        bus.write_byte_data(addr, 0x6B, 0x08)   # wake accel on 8 MHz osc, temp sensor off
+        time.sleep(0.05)                        # wait for MEMS oscillator startup
+
+    def read() -> tuple[float, float, float]:
+        g = tuple(v / 16384.0 for v in struct.unpack(">hhh", bytes(bus.read_i2c_block_data(addr, 0x3B, 6))))
+        if g == (0.0, 0.0, 0.0) and (bus.read_byte_data(addr, 0x6B) & 0x40):
+            log.warning("MPU6050 reset to sleep (0x6B=0x40); re-waking in accel-only mode")
+            wake()
+            g = tuple(v / 16384.0 for v in struct.unpack(">hhh", bytes(bus.read_i2c_block_data(addr, 0x3B, 6))))
+        return g
+
+    try:
+        wake()
+    except OSError as err:
+        log.warning("MPU6050 initial wake failed (%s); will auto-wake on next read", err)
+    return ImuSensor(read)
 
 
 def open_pir():
@@ -148,6 +248,16 @@ def open_pir():
         return DigitalInputDevice(int(PIR_PIN))
     except Exception as err:
         return log.warning("PIR_PIN %s busy or unavailable (%s): continuing without PIR", PIR_PIN, err)
+
+
+def open_fill_led():
+    if not LIGHT_LED_PIN:
+        return log.info("LIGHT_LED_PIN empty: no camera fill-light relay wired")
+    try:
+        from gpiozero import OutputDevice
+        return OutputDevice(int(LIGHT_LED_PIN), active_high=LIGHT_LED_ACTIVE_HIGH, initial_value=False)
+    except Exception as err:
+        return log.warning("LIGHT_LED_PIN %s busy or unavailable (%s): continuing without fill light", LIGHT_LED_PIN, err)
 
 
 def open_light():

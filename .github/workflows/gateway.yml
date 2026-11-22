@@ -35,7 +35,7 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           mkdir -p /tmp/bundle/scripts
-          cp gateway.py inference.py node.py hardware.py dev.py pyproject.toml uv.lock .env.example deploy-pull.sh tools.sh /tmp/bundle/
+          cp gateway.py inference.py node.py hardware.py dev.py matrix_frames.json pyproject.toml uv.lock .env.example deploy-pull.sh tools.sh /tmp/bundle/
           cp scripts/download_models.py scripts/tui.py /tmp/bundle/scripts/
           echo "${TAG} (${GITHUB_SHA})" > /tmp/bundle/.version
           tar -czf /tmp/gateway-runtime.tar.gz -C /tmp/bundle .

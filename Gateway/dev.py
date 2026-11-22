@@ -8,7 +8,7 @@ from pathlib import Path
 
 import gateway, hardware, inference, node
 
-MATRIX_CYCLE = ("face", "slot_1", "slot_2", "check", "cross", "clear")
+MATRIX_CYCLE = ("idle", "motion", "empty", "looking", "checking", "slot_1", "slot_2", "denied", "nomatch", "lockout", "enroll", "offline")
 log = logging.getLogger("dev")
 
 
@@ -205,6 +205,8 @@ def snapshot(gw: gateway.Gateway) -> dict:
         "present": gw.present,
         "lux": round(gw.lux, 1) if gw.lux is not None else None,
         "lux_dark": gw.lux_dark,
+        "fill_led_pin": hardware.LIGHT_LED_PIN,
+        "fill_on": gw.fill_on,
         "tilt_deg": snap.get("tilt_deg") if snap else None,
         "shake": bool(snap.get("shake")) if snap else False,
         "tilt_alert_deg": node.TILT_ALERT_DEG,
@@ -219,6 +221,7 @@ def snapshot(gw: gateway.Gateway) -> dict:
         "tare_g": list(sim.tare_g) if sim else None,
         "node": snap,
         "matrix_icon": gw.matrix.current if gw.matrix else "clear",
+        "matrix_rows": list(gw.matrix.rows) if gw.matrix else [0] * 8,
     }
 
 
