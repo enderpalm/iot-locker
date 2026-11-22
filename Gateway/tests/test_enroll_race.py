@@ -1,12 +1,12 @@
 """A face delete that arrives while a fetch is in flight must win."""
 import asyncio
 
-import gateway
+import gateway, inference
 
 
 def test_delete_during_fetch_discards_embeddings(tmp_path, monkeypatch):
-    monkeypatch.setattr(gateway, "EMBEDDINGS_FILE", tmp_path / "emb.json")
-    monkeypatch.setattr(gateway, "embed", lambda _p: [1.0, 0.0])
+    monkeypatch.setattr(inference, "EMBEDDINGS_FILE", tmp_path / "emb.json")
+    monkeypatch.setattr(inference, "embed", lambda _p: [1.0, 0.0])
     release = asyncio.Event()
 
     class Resp:

@@ -157,7 +157,8 @@ These are the parcels waiting for pickup. The Pi compares faces **only** against
 | `liveness.result` | `"pass"` \| `"fail"` \| `"unavailable"` \| `"skipped"` | Liveness runs only after a match, otherwise the result is `skipped`. |
 | `liveness.stage` | `"local"` \| `"cloud"` | Which check made the decision (§2.6). Missing when `skipped`. |
 | `liveness.score` | float | P(real face) from the deciding stage |
-| `liveness.local_score` | float | P(real face) from the Pi's model. Same as `score` when `stage` is `local`. |
+| `liveness.local_score` | float | P(real face) from the Pi's model (minimum across `LIVE_FRAMES` frames when multi-frame is enabled). Same as `score` when `stage` is `local`. |
+| `liveness.frame_scores` | list[float] | Optional: per-frame local MiniFAS scores when `LIVE_FRAMES > 1` |
 | `liveness.latency_ms` | int | Time for the whole liveness step |
 | `final` | bool | The last attempt of this visit: either it passed, or this was attempt 3 |
 
@@ -281,14 +282,14 @@ Content-Type: application/json
 ```
 | Field | Meaning |
 |---|---|
-| `image` | **The face crop only**: the detected box widened 1.5× and resized to 256×256, as a JPEG of quality 90. Never the full camera frame. |
+| `image` | **The face crop only**: the detected box widened **2.5×** (reflect-padded to square so a cloud VLM can see phone bezels/fingers/glare around the face) and resized to 256×256 (`INTER_AREA`), as a JPEG of quality 90. Never the full camera frame. *(Local MiniFAS uses the tighter 1.5× crop.)* |
 | `local_score` | The Pi's P(real), for the cloud's logs and the evaluation |
 
 Response `200`:
 ```json
-{"live": true, "score": 0.91, "model": "<cloud model name>"}
+{"live": true, "score": 0.91, "model": "gemini-2.5-flash-lite", "reason": "natural skin and lighting"}
 ```
-- `score` is P(real). `live` is `score >= CLOUD_LIVE_THRESHOLD`, decided by the server.
+- `score` is P(real). `live` is `score >= CLOUD_LIVE_THRESHOLD`, decided by the server. `reason` is optional.
 - Any other status, a malformed body, or no answer within `LIVENESS_TIMEOUT_S` (3 s) gives `liveness.result: "unavailable"`.
 - **The server must not write the image anywhere**: no disk, no database, no request logs. It keeps only `attempt_id`, `score`, `model` and the time.
 
@@ -306,14 +307,15 @@ Response `200`:
 
 **The face pipeline, on the Pi:**
 
-1. **Detect** (YuNet). Skip the frame if there is no face. If there are several, use the largest.
-2. **Quality**: face box at least 80 px wide, sharp enough, bright enough. Skip the frame if not.
+1. **Detect** (YuNet, score ≥ 0.65). Skip the frame if there is no face. If there are several, use the largest.
+2. **Quality**: face box at least 80 px wide, sharp enough (`Laplacian var >= SHARP_MIN`, default `25`), bright enough (`mean >= BRIGHT_MIN`, default `30`). Skip the frame if not.
 3. **Embed** (SFace): a 128-number unit vector.
 4. **Match**: cosine similarity against the embeddings of the waiting owners only (`locker/gateway/waiting`). If a user has several embeddings, take the best one. `match` = best score ≥ `MATCH_THRESHOLD`.
-5. **Liveness**, only if it matched:
-   - local MiniFAS P(real) ≥ `LIVE_PASS` (0.8): `pass`, `stage: "local"`
-   - local P(real) < `LIVE_FAIL` (0.3): `fail`, `stage: "local"`
-   - in between: ask the cloud (§2.5.2). Its answer decides, `stage: "cloud"`. If `LIVENESS_URL` is empty, in between counts as `fail`.
+5. **Passive liveness**, only if it matched:
+   - Run local MiniFAS (1.5× reflect-padded square crop, `INTER_AREA` resize to 128×128) across `LIVE_FRAMES` consecutive frames (default `3`) and take `min(frame_scores)` as `local_score` so a single lucky spoof frame cannot pass.
+   - `local_score` ≥ `LIVE_PASS` (default `0.8`, recommended `0.95` with cloud VLM): `pass`, `stage: "local"`
+   - `local_score` < `LIVE_FAIL` (`0.3`): `fail`, `stage: "local"`
+   - in between: ask the cloud (§2.5.2) with the wider 2.5× 256×256 crop. Its answer decides, `stage: "cloud"`. If `LIVENESS_URL` is empty, in between counts as `fail`.
    - the local model isn't loaded, or the cloud can't answer: `unavailable`, plus a `liveness_unavailable` alert
 6. Publish `locker/gateway/face`. The bridge decides the unlock.
 
@@ -476,8 +478,9 @@ The MAX7219 matrix is local to the Pi and adds no messages. Besides feedback, it
 | `LIGHT_EVERY_S`, `LUX_DARK` | 5 s, 50 lux | Pi |
 | `PIR_HOLD_S`, `MOTION_CONFIRM_S`, `MOTION_WINDOW_S`, `MOTION_ALERT_COOLDOWN_S` | 5 s, 3 s, 10 s, 300 s | Pi |
 | `MATCH_THRESHOLD` | 0.363 (SFace default, recalibrate with the evaluation) | Pi |
-| `LIVE_PASS`, `LIVE_FAIL` | 0.8, 0.3 | Pi: the local liveness band |
-| `LIVENESS_TIMEOUT_S` | 3 s | Pi: cloud liveness call |
+| `LIVE_PASS`, `LIVE_FAIL`, `LIVE_FRAMES` | 0.8 (0.95 w/ cloud), 0.3, 3 | Pi: local liveness band and passive consensus frame count |
+| `BRIGHT_MIN`, `SHARP_MIN` | 30, 25 | Pi: minimum face ROI brightness and Laplacian sharpness |
+| `LIVENESS_TIMEOUT_S` | 3 s (5 s w/ cloud VLM) | Pi: cloud liveness call |
 | `CLOUD_LIVE_THRESHOLD` | set with the cloud model | API |
 | face attempts, pause | 3, 30 s | Pi |
 
@@ -531,7 +534,7 @@ sequenceDiagram
             Note over B: S.tel and S.locks updated,<br/>rows written for Grafana
         end
     end
-    loop sensors (hardware.py)
+    loop sensors (gateway.py / hardware.py)
         P->>B: gateway/presence (on change), gateway/light {lux} (every 5 s)
     end
 ```
@@ -1047,6 +1050,7 @@ sequenceDiagram
 
 ## Changelog
 
+- 2026-11-23: Passive multi-frame local liveness consensus (`LIVE_FRAMES=3`, optional `liveness.frame_scores`), wider 2.5× reflect-padded crop (`256×256`) for cloud liveness (§2.5.2, optional `reason` field), YuNet score threshold `0.65`, `SHARP_MIN=25` / `BRIGHT_MIN=30`, and Pi gateway split cleanly into `gateway.py` (all MQTT), `inference.py`, `node.py`, `hardware.py`, and `dev.py`.
 - 2026-11-21: UART instead of I2C for the ESP32. One MQTT client (`gateway`), as in the ACL. `node/cmd` carries `ts` and is dropped when stale; also accepts `tare` and `imu_calibrate`. Two-stage liveness with a cloud call (§2.5.2), face data rules (§2.6). New `SYNC` frame, U frames use `seq 0`, `LED` gets `hold_s`, the largest frame is 11 bytes, and frame examples were added. `after_hours_motion` alert, the LED matrix, `capturing` enrollment progress, and all 17 sequence diagrams (§7) moved here from `Gateway/sequence-diagrams.md`. `light` drops `led_on`. `DOOR_OPEN_ALERT_S` is 120 s and `TILT_ALERT_DEG` is 20°, as in the code.
 - 2026-11-09: a load cell fault leaves the slot out of `weight_g` instead of sending `null`.
 - 2026-11-09: first version. Gathers the MQTT topics from `Backend/mqtt.md` and adds the serial link between the ESP32 and the Pi.

@@ -2,8 +2,10 @@ import asyncio
 import struct
 import time
 
+import dev
 import gateway
 import hardware
+import inference
 import node
 
 
@@ -89,7 +91,7 @@ def test_serial_link_end_to_end_hello_state_unlock_and_dedup():
 
 def test_imu_calibration_tilt_and_shake(tmp_path):
     readings = [(0.0, 0.0, 1.0)]
-    imu = node.ImuSensor(lambda: readings[0], baseline_file=tmp_path / "imu.json")
+    imu = hardware.ImuSensor(lambda: readings[0], baseline_file=tmp_path / "imu.json")
     assert imu.calibrate(samples=3) == (0.0, 0.0, 1.0)
     assert imu.sample(now=1.0) == (0.0, False)
 
@@ -119,40 +121,40 @@ def test_door_slam_suppresses_shake_alert_but_not_tilt():
 
 
 def test_two_stage_liveness_band_and_cloud_fallback(monkeypatch):
-    assert gateway.liveness_band(0.85) == "pass"
-    assert gateway.liveness_band(0.20) == "fail"
-    assert gateway.liveness_band(0.55) == "uncertain"
+    assert inference.liveness_band(0.85) == "pass"
+    assert inference.liveness_band(0.20) == "fail"
+    assert inference.liveness_band(0.55) == "uncertain"
 
     # High local confidence -> local pass, no cloud call
-    res_local = asyncio.run(gateway.check_liveness("img", local_score=0.92))
+    res_local = asyncio.run(inference.check_liveness("img", local_score=0.92))
     assert res_local["result"] == "pass" and res_local["stage"] == "local"
 
     # Uncertain local score without LIVENESS_URL -> fail
-    monkeypatch.setattr(gateway, "LIVENESS_URL", "")
-    res_no_cloud = asyncio.run(gateway.check_liveness("img", local_score=0.55))
+    monkeypatch.setattr(inference, "LIVENESS_URL", "")
+    res_no_cloud = asyncio.run(inference.check_liveness("img", local_score=0.55))
     assert res_no_cloud["result"] == "fail" and res_no_cloud["stage"] == "local"
 
     # Uncertain local score with LIVENESS_URL -> cloud decides
-    monkeypatch.setattr(gateway, "LIVENESS_URL", "https://example.com/api/gateway/liveness")
+    monkeypatch.setattr(inference, "LIVENESS_URL", "https://example.com/api/gateway/liveness")
 
     async def fake_cloud(crop_b64, attempt_id=None, local_score=None):
         return {"result": "pass", "stage": "cloud", "score": 0.91, "local_score": local_score, "latency_ms": 12}
 
-    monkeypatch.setattr(gateway, "cloud_liveness", fake_cloud)
-    res_cloud = asyncio.run(gateway.check_liveness("img", local_score=0.55, attempt_id="a1"))
+    monkeypatch.setattr(inference, "cloud_liveness", fake_cloud)
+    res_cloud = asyncio.run(inference.check_liveness("img", local_score=0.55, attempt_id="a1"))
     assert res_cloud["result"] == "pass" and res_cloud["stage"] == "cloud" and res_cloud["local_score"] == 0.55
 
 
 def test_embeddings_version_tag_invalidation(tmp_path):
     p = tmp_path / "emb.json"
-    gateway.save_known({7: [[1.0, 0.0, 0.0]]}, path=p, model_tag="v1")
-    assert gateway.load_known(path=p, model_tag="v1") == {7: [[1.0, 0.0, 0.0]]}
-    assert gateway.load_known(path=p, model_tag="v2") == {}
+    inference.save_known({7: [[1.0, 0.0, 0.0]]}, path=p, model_tag="v1")
+    assert inference.load_known(path=p, model_tag="v1") == {7: [[1.0, 0.0, 0.0]]}
+    assert inference.load_known(path=p, model_tag="v2") == {}
 
 
 def test_camera_capture_enrollment_and_matrix_feedback(tmp_path, monkeypatch):
-    monkeypatch.setattr(gateway, "EMBEDDINGS_FILE", tmp_path / "emb.json")
-    monkeypatch.setattr(gateway, "FAKE_EMBED", True)
+    monkeypatch.setattr(inference, "EMBEDDINGS_FILE", tmp_path / "emb.json")
+    monkeypatch.setattr(inference, "analyze", lambda f: ([1.0, 0.0, 0.0], 0.95, f, None))
     sent = []
 
     async def go():
@@ -176,7 +178,7 @@ def test_camera_capture_enrollment_and_matrix_feedback(tmp_path, monkeypatch):
 
 def test_virtual_esp32_uart_pty_end_to_end():
     """VirtualEsp32 communicates with SerialLink over a real OS pty pair using COBS+CRC16 UART frames."""
-    sim, link = node.open_virtual_esp32()
+    sim, link = dev.open_virtual_esp32()
     try:
         for _ in range(25):
             sim.tick()
@@ -227,23 +229,24 @@ def test_tui_frontend_client_controls_live_gateway_service(tmp_path, monkeypatch
     import scripts.tui as tui
     from datetime import UTC, datetime
 
-    monkeypatch.setattr(gateway, "EMBEDDINGS_FILE", tmp_path / "emb.json")
-    monkeypatch.setattr(gateway, "FAKE_EMBED", True)
+    monkeypatch.setattr(inference, "EMBEDDINGS_FILE", tmp_path / "emb.json")
+    monkeypatch.setattr(inference, "analyze", lambda f: ([1.0, 0.0, 0.0], 0.95, f, None))
     sock_path = tmp_path / "gw.sock"
-    sim, link = node.open_virtual_esp32(start_threads=True)
+    sim, link = dev.open_virtual_esp32(start_threads=True)
     sent = []
 
     async def go():
         gw = gateway.Gateway()
-        gw.node = node.Node(link)
+        gw.node = gateway.Node(link)
         gw.client = object()
+        gw.cam = (lambda: "frame", lambda: None)
 
         async def pub(topic, payload, retain=False, qos=1):
             sent.append((topic, payload))
         gw.pub = pub
 
         ready = asyncio.Event()
-        srv_task = asyncio.create_task(gw.serve_control(sock_path, ready=ready))
+        srv_task = asyncio.create_task(dev.serve_control(gw, sock_path, ready=ready))
         await ready.wait()
         # Wait for threaded VirtualEsp32 -> SerialLink initial STATE frame
         for _ in range(30):
@@ -296,7 +299,7 @@ def test_tui_frontend_client_controls_live_gateway_service(tmp_path, monkeypatch
             # 4. TUI frontend enrolls user 3 -> persisted to embeddings.json
             await client.send({"cmd": "enroll", "uid": 3})
             await asyncio.sleep(0.1)
-            assert 3 in gateway.load_known(path=tmp_path / "emb.json")
+            assert 3 in inference.load_known(path=tmp_path / "emb.json")
         finally:
             await client.close()
             srv_task.cancel()
@@ -313,7 +316,6 @@ def test_tui_frontend_client_controls_live_gateway_service(tmp_path, monkeypatch
 
 def test_grab_frame_times_out_cleanly_on_hung_camera(monkeypatch):
     """A hung Picamera2 capture must time out and return None instead of wedging the gateway."""
-    monkeypatch.setattr(gateway, "FAKE_EMBED", False)
     monkeypatch.setattr(hardware, "CAMERA", "picamera2")
     closed = []
 
@@ -339,17 +341,16 @@ def test_camera_rotate_90_transposes_dimensions():
 
 def test_multiframe_passive_liveness_consensus_blocks_lucky_spoof_frame(tmp_path, monkeypatch):
     """If 1 of 3 frames gets a lucky 0.97 score on a phone spoof but another scores 0.24, min() rejects it."""
-    monkeypatch.setattr(gateway, "EMBEDDINGS_FILE", tmp_path / "emb.json")
-    monkeypatch.setattr(gateway, "FAKE_EMBED", False)
-    monkeypatch.setattr(gateway, "LIVE_FRAMES", 3)
-    monkeypatch.setattr(gateway, "LIVE_PASS", 0.95)
-    monkeypatch.setattr(gateway, "LIVENESS_URL", "")
+    monkeypatch.setattr(inference, "EMBEDDINGS_FILE", tmp_path / "emb.json")
+    monkeypatch.setattr(inference, "LIVE_FRAMES", 3)
+    monkeypatch.setattr(inference, "LIVE_PASS", 0.95)
+    monkeypatch.setattr(inference, "LIVENESS_URL", "")
     scores = iter([0.97, 0.24, 0.54, 0.99, 0.98, 0.99])
 
     def fake_analyze(_frame):
         return [1.0, 0.0, 0.0], next(scores), "crop", None
 
-    monkeypatch.setattr(gateway, "_analyze_frame", fake_analyze)
+    monkeypatch.setattr(inference, "analyze", fake_analyze)
     sent = []
 
     async def go():

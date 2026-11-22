@@ -119,15 +119,17 @@ TMP=$(mktemp -d)
 BACKUP=$(mktemp -d)
 trap 'rm -rf "$TMP" "$BACKUP"' EXIT
 
-cp -a gateway.py node.py hardware.py pyproject.toml uv.lock scripts .version "$BACKUP/" 2>/dev/null || true
+cp -a gateway.py inference.py node.py hardware.py dev.py pyproject.toml uv.lock scripts .version "$BACKUP/" 2>/dev/null || true
 
 git -C "$TMP" init -q
 git -C "$TMP" remote add origin "$REPO_SSH"
 git -C "$TMP" config core.sparseCheckout true
 cat <<'SPARSE' > "$TMP/.git/info/sparse-checkout"
 Gateway/gateway.py
+Gateway/inference.py
 Gateway/node.py
 Gateway/hardware.py
+Gateway/dev.py
 Gateway/pyproject.toml
 Gateway/uv.lock
 Gateway/.env.example
@@ -154,7 +156,7 @@ chmod +x deploy-pull.sh
 echo "$TARGET_LABEL $TARGET" > .version
 
 "$UV" sync --no-dev --quiet || rollback
-"$UV" run python -c "import gateway, node, hardware" || rollback
+"$UV" run python -c "import gateway, inference, node, hardware" || rollback
 
 if systemctl list-unit-files vault-gateway.service >/dev/null 2>&1 && systemctl is-enabled --quiet vault-gateway 2>/dev/null; then
   sudo systemctl restart vault-gateway

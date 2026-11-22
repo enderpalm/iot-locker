@@ -1,17 +1,13 @@
-"""Locker-side hardware: PIR presence sensor, BH1750 light sensor, MAX7219 8x8 LED matrix, and camera.
-Each part is off while its setting is empty. Hardware libraries are imported lazily inside open_*()."""
-import asyncio, base64, io, logging, math, os, time
-from collections import deque
-
-try:
-    import aiomqtt
-    MqttError = aiomqtt.MqttError
-except ImportError:  # pragma: no cover
-    aiomqtt, MqttError = None, type("MqttError", (Exception,), {})
+"""RPi-attached hardware: PIR, BH1750 light sensor, MPU6050 IMU, MAX7219 8x8 matrix, and Pi Camera (picamera2).
+Pure hardware drivers & decisions (no MQTT). Hardware libraries are imported lazily inside open_*()."""
+import base64, io, json, logging, math, os, struct, time
+from pathlib import Path
 
 e = os.environ.get
 PIR_PIN, PIR_HOLD_S = e("PIR_PIN", ""), float(e("PIR_HOLD_S", "5"))
 LIGHT_I2C_ADDR, LIGHT_EVERY_S, LUX_DARK = e("LIGHT_I2C_ADDR", ""), float(e("LIGHT_EVERY_S", "5")), float(e("LUX_DARK", "50"))
+IMU_I2C_ADDR, IMU_BASELINE_FILE = e("IMU_I2C_ADDR", ""), Path(e("IMU_BASELINE_FILE", "imu_baseline.json"))
+SHAKE_G = float(e("SHAKE_G", "0.5"))
 MOTION_CONFIRM_S, MOTION_WINDOW_S = float(e("MOTION_CONFIRM_S", "3")), float(e("MOTION_WINDOW_S", "10"))
 MOTION_ALERT_COOLDOWN_S = float(e("MOTION_ALERT_COOLDOWN_S", "300"))
 CAMERA, CAMERA_ROTATE = e("CAMERA", ""), int(e("CAMERA_ROTATE", "0"))
@@ -71,12 +67,77 @@ class MatrixDisplay:
 def open_matrix() -> MatrixDisplay | None:
     if not MATRIX_SPI:
         return log.info("MATRIX_SPI empty: no MAX7219 LED matrix wired")
-    if MATRIX_SPI == "fake":
-        return MatrixDisplay(lambda _b: None)
     import spidev
     bus, dev = (int(x) for x in MATRIX_SPI.split(":")) if ":" in MATRIX_SPI else (0, 0)
     spi = spidev.SpiDev(); spi.open(bus, dev); spi.max_speed_hz = 1_000_000
     return MatrixDisplay(spi.xfer2)
+
+
+def tilt_angle_deg(g_now: tuple[float, float, float], g_base: tuple[float, float, float]) -> float:
+    na, nb = math.hypot(*g_now), math.hypot(*g_base)
+    if na < 1e-6 or nb < 1e-6:
+        return 0.0
+    cos_a = max(-1.0, min(1.0, math.sumprod(g_now, g_base) / (na * nb)))
+    return round(math.degrees(math.acos(cos_a)), 1)
+
+
+def is_shake(g_now: tuple[float, float, float], shake_g: float = SHAKE_G) -> bool:
+    return abs(math.hypot(*g_now) - 1.0) >= shake_g
+
+
+class ImuSensor:
+    """MPU6050 IMU attached to RPi I2C bus 1 (protocol.md §2.3, §2.4)."""
+
+    def __init__(self, read_accel, baseline_file: Path = IMU_BASELINE_FILE):
+        self._read, self.baseline_file = read_accel, baseline_file
+        self.baseline = self._load_baseline()
+        self.last_shake_at, self.next_retry = -math.inf, 0.0
+
+    def _load_baseline(self) -> tuple[float, float, float] | None:
+        try:
+            v = json.loads(self.baseline_file.read_text())["g"]
+            return (float(v[0]), float(v[1]), float(v[2]))
+        except Exception:
+            return None
+
+    def _save(self, g: tuple[float, float, float]):
+        self.baseline = g
+        try:
+            self.baseline_file.write_text(json.dumps({"g": list(g)}))
+        except OSError:
+            pass
+
+    def calibrate(self, samples: int = 10) -> tuple[float, float, float]:
+        n = max(1, samples)
+        readings = [self._read() for _ in range(n)]
+        self._save(tuple(round(sum(col) / n, 4) for col in zip(*readings)))
+        return self.baseline
+
+    def sample(self, now: float | None = None) -> tuple[float, bool] | None:
+        now = time.monotonic() if now is None else now
+        if now < self.next_retry:
+            return None
+        try:
+            g = self._read()
+        except OSError:
+            log.warning("MPU6050 read failed; retrying in 10 s")
+            self.next_retry = now + 10.0
+            return None
+        if self.baseline is None:
+            self._save(g)
+        if is_shake(g):
+            self.last_shake_at = now
+        return tilt_angle_deg(g, self.baseline), (now - self.last_shake_at) <= 1.0
+
+
+def open_imu() -> ImuSensor | None:
+    if not IMU_I2C_ADDR:
+        return log.info("IMU_I2C_ADDR empty: no MPU6050 wired")
+    from smbus2 import SMBus
+    addr, bus = int(IMU_I2C_ADDR, 0), SMBus(1)
+    bus.write_byte_data(addr, 0x6B, 0x00)   # wake MPU6050 (±2 g = 16384 LSB/g)
+    time.sleep(0.05)                        # wait for MEMS oscillator startup
+    return ImuSensor(lambda: tuple(v / 16384.0 for v in struct.unpack(">hhh", bytes(bus.read_i2c_block_data(addr, 0x3B, 6)))))
 
 
 def open_pir():
@@ -118,122 +179,29 @@ def _rotate_jpeg(jpg: bytes, deg: int) -> bytes:
 
 
 def open_camera():
+    """Open the Raspberry Pi Camera Module via Picamera2."""
+    from picamera2 import Picamera2
     b64 = lambda jpg: base64.b64encode(_rotate_jpeg(jpg, CAMERA_ROTATE)).decode()
-    if CAMERA == "picamera2":
-        from picamera2 import Picamera2
-        cam = Picamera2()
-        cam.configure(cam.create_still_configuration(main={"size": (1280, 720)}))
-        cam.start()
-        time.sleep(0.3)                     # let AE/AWB settle before AF & first frame
-        try:
-            cam.set_controls({"AfMode": 1, "AfSpeed": 1})
-            cam.autofocus_cycle()           # actively focus IMX708 before first shot
-            cam.set_controls({"AfMode": 2, "AfSpeed": 1})
-        except Exception:
-            pass                            # fixed-focus camera modules have no AF
+    cam = Picamera2()
+    cam.configure(cam.create_still_configuration(main={"size": (1280, 720)}))
+    cam.start()
+    time.sleep(0.3)                         # let AE/AWB settle before AF & first frame
+    try:
+        cam.set_controls({"AfMode": 1, "AfSpeed": 1})
+        cam.autofocus_cycle()               # actively focus IMX708 before first shot
+        cam.set_controls({"AfMode": 2, "AfSpeed": 1})
+    except Exception:
+        pass                                # fixed-focus camera modules have no AF
 
-        def grab():
-            buf = io.BytesIO()
-            cam.capture_file(buf, format="jpeg")
-            return b64(buf.getvalue())
+    def grab():
+        buf = io.BytesIO()
+        cam.capture_file(buf, format="jpeg")
+        return b64(buf.getvalue())
 
-        def close():
-            for fn in (cam.stop, cam.close):
-                try:
-                    fn()
-                except Exception:
-                    pass
-        return grab, close
-    if CAMERA == "usb":
-        import cv2
-        cap = cv2.VideoCapture(0)
-        return (lambda: b64(cv2.imencode(".jpg", img)[1].tobytes()) if (res := cap.read())[0] and (img := res[1]) is not None else None), cap.release
-    raise ValueError(f"CAMERA must be picamera2 or usb, not {CAMERA!r}")
-
-
-# ---- loop -------------------------------------------------------------------
-async def send(gw, sub: str, payload: dict):
-    if gw.client:
-        try:
-            await gw.pub(f"locker/gateway/{sub}", payload, qos=0)
-        except MqttError:
-            pass
-
-
-async def sense_loop(gw):
-    pir, light = open_pir(), open_light()
-    if getattr(gw, "matrix", None) is None:
-        gw.matrix = open_matrix()
-    if not CAMERA:
-        log.info("CAMERA empty: no camera, face pickup off")
-    present, last_seen, session_done = False, -math.inf, False
-    lux, next_light, light_retry_at, cam = None, 0.0, 0.0, None
-    active, prev, alerted, last_alert = deque(), time.monotonic(), False, -math.inf
-    while True:
-        try:
-            now = time.monotonic()
-            dt, prev = min(now - prev, 1.0), now
-            if pir and pir.is_active:
-                last_seen = now
-                active.append((now, dt))
-            while active and active[0][0] <= now - MOTION_WINDOW_S:
-                active.popleft()
-            if (now - last_seen < PIR_HOLD_S) != present:
-                present = not present
-                gw.present = present
-                session_done, alerted = session_done and present, alerted and present
-                await send(gw, "presence", {"present": present})
-
-            capturing = getattr(gw, "capturing", False)
-            awake = camera_should_wake(present, gw.waiting, now < gw.paused_until, session_done, capturing) and bool(CAMERA)
-            cam_lock = getattr(gw, "cam_lock", None)
-            if awake and cam is None:
-                try:
-                    if cam_lock:
-                        async with cam_lock:
-                            cam, gw.camera_ok = await asyncio.to_thread(open_camera), True
-                            gw.cam = cam
-                    else:
-                        cam, gw.camera_ok = await asyncio.to_thread(open_camera), True
-                except Exception:
-                    log.warning("camera open failed; marking camera down")
-                    cam, gw.camera_ok = None, False
-            elif not awake and cam:
-                if cam_lock:
-                    async with cam_lock:
-                        cam[1](); cam = None; gw.cam = None
-                else:
-                    cam[1](); cam = None
-
-            if gw.matrix:
-                gw.matrix.show("face" if awake else "clear", now=now)
-
-            if light and now >= max(next_light, light_retry_at):
-                try:
-                    lux = await asyncio.to_thread(light)
-                    gw.lux, gw.lux_dark, next_light = lux, LUX_DARK, now + LIGHT_EVERY_S
-                    await send(gw, "light", {"lux": round(lux, 1)})
-                except OSError:
-                    log.warning("BH1750 read failed; retrying in 10 s")
-                    light_retry_at, lux, gw.lux = now + 10.0, None, None
-
-            if gw.client and motion_alert_due(active, now, lux, alerted, last_alert):
-                await gw.pub("locker/alert/after_hours_motion", {
-                    "type": "after_hours_motion", "door": None,
-                    "detail": f"motion for {MOTION_CONFIRM_S:g} s in the dark ({lux:.0f} lux)"})
-                alerted, last_alert = True, now
-
-            if cam and gw.client and not capturing:
-                if cam_lock:
-                    async with cam_lock:
-                        frame = await asyncio.to_thread(cam[0]) if cam else None
-                else:
-                    frame = await asyncio.to_thread(cam[0])
-                if frame and await gw.attempt(frame):
-                    session_done = True
-        except MqttError:
-            pass
-        except Exception:
-            log.exception("hardware tick failed")
-            await asyncio.sleep(1)
-        await asyncio.sleep(TICK_S)
+    def close():
+        for fn in (cam.stop, cam.close):
+            try:
+                fn()
+            except Exception:
+                pass
+    return grab, close

@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
-import node
+import dev, gateway, node
 
 D = node.DOORS
 
@@ -84,31 +84,31 @@ def cmd(door="c1_out", age_s=0, **kw):
 
 
 def test_unlock_cmd_acks_with_request_id():
-    link, gw = node.FakeNode(), FakeGw()
-    asyncio.run(node.Node(link).on_cmd(gw, cmd()))
+    link, gw = dev.FakeNode(), FakeGw()
+    asyncio.run(gateway.Node(link).on_cmd(gw, cmd()))
     assert gw.on("locker/node/ack") == [{"request_id": "r1", "door": "c1_out", "state": "unlocked",
                                          "ok": True, "reason": None}]
     assert link.locks["c1_out"] == "unlocked"
 
 
 def test_stale_cmd_gets_no_ack_and_no_unlock():
-    link, gw = node.FakeNode(), FakeGw()
-    asyncio.run(node.Node(link).on_cmd(gw, cmd(age_s=60)))
+    link, gw = dev.FakeNode(), FakeGw()
+    asyncio.run(gateway.Node(link).on_cmd(gw, cmd(age_s=60)))
     assert gw.sent == [] and link.locks["c1_out"] == "locked"
 
 
 def test_interlock_refusal_acks_not_ok_and_alerts():
-    link, gw = node.FakeNode(), FakeGw()
+    link, gw = dev.FakeNode(), FakeGw()
     link.doors["c1_in"] = False
-    asyncio.run(node.Node(link).on_cmd(gw, cmd()))
+    asyncio.run(gateway.Node(link).on_cmd(gw, cmd()))
     ack = gw.on("locker/node/ack")[0]
     assert ack["ok"] is False and ack["reason"] == "interlock" and ack["state"] == "locked"
     assert gw.on("locker/alert/interlock_fault")[0]["door"] == "c1_out"
 
 
 def test_commanded_change_not_reported_again_but_self_relock_is():
-    link, gw = node.FakeNode(), FakeGw()
-    n = node.Node(link)
+    link, gw = dev.FakeNode(), FakeGw()
+    n = gateway.Node(link)
 
     async def go():
         await n.tick(gw, 0)
@@ -125,8 +125,8 @@ def test_commanded_change_not_reported_again_but_self_relock_is():
 
 
 def test_read_failures_mark_node_offline_then_online():
-    link, gw = node.FakeNode(), FakeGw()
-    n, real_read = node.Node(link), link.read
+    link, gw = dev.FakeNode(), FakeGw()
+    n, real_read = gateway.Node(link), link.read
 
     def broken():
         raise OSError("i2c")
@@ -143,8 +143,8 @@ def test_read_failures_mark_node_offline_then_online():
 
 
 def test_telemetry_at_1hz_matches_spec_shape():
-    link, gw = node.FakeNode(), FakeGw()
-    n = node.Node(link)
+    link, gw = dev.FakeNode(), FakeGw()
+    n = gateway.Node(link)
 
     async def go():
         for i in range(10):                      # 2 s of 0.2 s ticks
@@ -156,15 +156,15 @@ def test_telemetry_at_1hz_matches_spec_shape():
 
 
 def test_open_node_is_off_when_unset(monkeypatch):
-    monkeypatch.setattr(node, "NODE_I2C_ADDR", "")
+    monkeypatch.setattr(node, "NODE_SERIAL_PORT", "")
     assert node.open_node() is None
-    monkeypatch.setattr(node, "NODE_I2C_ADDR", "fake")
-    assert isinstance(node.open_node(), node.FakeNode)
+    monkeypatch.setattr(node, "NODE_SERIAL_PORT", "fake")
+    assert isinstance(node.open_node(), dev.FakeNode)
 
 
 def test_status_reannounced_so_a_late_bridge_offline_heals():
-    link, gw = node.FakeNode(), FakeGw()
-    n = node.Node(link)
+    link, gw = dev.FakeNode(), FakeGw()
+    n = gateway.Node(link)
 
     async def go():
         for t in (0, 10, 20, node.STATUS_EVERY_S, node.STATUS_EVERY_S + 10):

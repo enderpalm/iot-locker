@@ -1,4 +1,4 @@
-from gateway import decide
+from inference import decide
 
 KNOWN = {7: [[1.0, 0.0, 0.0]], 8: [[0.0, 1.0, 0.0], [0.6, 0.8, 0.0]], 9: [[1.0, 0.0, 0.0]]}
 

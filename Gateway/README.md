@@ -19,9 +19,12 @@ This program runs on the Raspberry Pi at the locker. Read the root [`../CLAUDE.m
 ## 2. Files and house rules
 
 ### Files
-- `gateway.py`: MQTT client, systemd watchdog (`sd_notify`), YuNet + SFace + MiniFAS inference (`embed()`, `local_liveness()`), two-stage liveness (`check_liveness()`), atomic versioned embeddings (`embeddings.json`), phone enrollment (`enroll_fetch()`) and Pi-camera enrollment (`enroll_capture()`).
-- `node.py`: ESP32 UART COBS + CRC-16 codec (`encode_frame`, `decode_frame`, `SerialLink`), `FakeNode`, MPU6050 IMU (`ImuSensor`, `calibrate()`), door-slam tamper suppression, and `locker/node/*` relay.
-- `hardware.py`: PIR, BH1750 light sensor, MAX7219 8×8 SPI LED matrix (`MatrixDisplay`), and the camera loop (`sense_loop()`).
+- `gateway.py`: single owner of all MQTT topics (`locker/gateway/*`, `locker/node/*`, `locker/alert/*`), enrollment/pickup orchestration, `Node` + `sense_loop` loops, and systemd watchdog (`sd_notify`).
+- `inference.py`: pure face AI & atomic `embeddings.json` — YuNet detection, SFace recognition, MiniFAS + cloud liveness (zero MQTT).
+- `node.py`: pure ESP32 UART COBS (`cobs` library) + CRC-16 (`binascii.crc_hqx`) codec, `SerialLink`, and door/alert rules (zero MQTT).
+- `hardware.py`: pure RPi-attached peripheral drivers — PIR, BH1750 light sensor, MPU6050 IMU (`ImuSensor`, `open_imu()`), MAX7219 8×8 SPI LED matrix, and Pi Camera (`picamera2`) (zero MQTT).
+- `dev.py`: dev/simulation helpers kept out of production core (`FakeNode`, `VirtualEsp32` over `pty`, and the local Unix-socket `serve_control()` bridge for `scripts/tui.py`).
+- `scripts/tui.py`: thin Textual SSH frontend attaching to `vault-gateway.service` over `/tmp/vault-gateway.sock`.
 - `scripts/download_models.py`: downloads the YuNet, SFace and MiniFAS ONNX models into `models/` (gitignored).
 - `setup.sh`: idempotent Pi installer (apt packages, I2C/SPI/UART enable, uv venv with `--system-site-packages`, `vault-gateway.service` with systemd watchdog, and `vault-gateway-update.timer`).
 - `deploy-pull.sh`: pull-based atomic OTA updater with `pytest` verification and automatic rollback.
@@ -109,13 +112,12 @@ Edit with `nano .env`, then `sudo systemctl restart vault-gateway`. Pins are BCM
 | `LIVENESS_URL`, `LIVENESS_TOKEN` | empty | Cloud fallback endpoint (`POST /api/gateway/liveness`) and bearer token for uncertain local scores (`0.3`..`0.8`). If empty, uncertain scores count as `fail`. |
 | `LIVENESS_TIMEOUT_S` | `3` | Timeout in seconds for the cloud liveness call |
 | `MODELS_DIR`, `MODEL_TAG` | `models`, `yunet-2023mar+sface-2021dec+minifas-1` | Folder for ONNX models and version tag stored in `embeddings.json` |
-| `FAKE_EMBED` | empty | `1` = return a fixed embedding and local liveness pass without loading ONNX models |
 | `PIR_PIN`, `PIR_HOLD_S` | empty, `5` | PIR digital input (BCM GPIO, active high) and seconds a person stays "present" after it goes low |
 | `LIGHT_I2C_ADDR`, `LIGHT_EVERY_S` | empty, `5` | BH1750 address on I2C bus 1 (`0x23`, or `0x5C` with ADDR high) and publish interval (s) |
 | `LUX_DARK` | `50` | Below this lux the office counts as closed, enabling `after_hours_motion` and dark tamper context |
 | `MOTION_CONFIRM_S`, `MOTION_WINDOW_S`, `MOTION_ALERT_COOLDOWN_S` | `3`, `10`, `300` | PIR active seconds within window in the dark to trigger `after_hours_motion`, and cooldown (s) |
-| `CAMERA` | empty | `picamera2` (Pi Camera Module) or `usb` (USB webcam) |
-| `MATRIX_SPI`, `MATRIX_BRIGHTNESS` | empty, `3` | MAX7219 8×8 LED matrix SPI bus:device (`0:0` for SPI0 CE0, or `fake`) and brightness (`0`–`15`) |
+| `CAMERA`, `CAMERA_ROTATE` | empty, `0` | Any non-empty value enables Pi Camera (`picamera2`); `CAMERA_ROTATE` = `0`/`90`/`180`/`270` clockwise |
+| `MATRIX_SPI`, `MATRIX_BRIGHTNESS` | empty, `3` | MAX7219 8×8 LED matrix SPI bus:device (`0:0` for SPI0 CE0) and brightness (`0`–`15`) |
 | `NODE_SERIAL_PORT`, `NODE_BAUD` | empty, `115200` | ESP32 UART device (`/dev/ttyUSB0`, `/dev/ttyAMA0`, or `fake`) and baud rate |
 | `IMU_I2C_ADDR` | empty | MPU6050 address on I2C bus 1 (`0x68`, or `0x69` with AD0 high) |
 | `TILT_ALERT_DEG`, `SHAKE_G` | `20`, `0.5` | Tilt angle (°) from calibrated baseline and acceleration spike (g from 1 g) that raise `tamper` |
@@ -126,7 +128,7 @@ Edit with `nano .env`, then `sudo systemctl restart vault-gateway`. Pins are BCM
 ```sh
 i2cdetect -y 1                                  # BH1750 shows at 23 (or 5c); MPU6050 shows at 68 (or 69)
 uv run --env-file .env python -c 'import hardware; print(hardware.open_light()())'
-uv run --env-file .env python -c 'import node; print(node.open_imu().sample())'
+uv run --env-file .env python -c 'import hardware; print(hardware.open_imu().sample())'
 rpicam-hello --list-cameras                     # checks the Pi Camera Module
 ls -l /dev/ttyUSB* /dev/ttyACM* /dev/ttyAMA*    # checks the ESP32 UART device
 ```
