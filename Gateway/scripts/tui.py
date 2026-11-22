@@ -152,7 +152,7 @@ class Bench:
     def poll_sensors(self):
         now = time.monotonic()
         dt, self._prev_poll = min(now - self._prev_poll, 1.0), now
-        if self.sim:
+        if self.sim and self._loop is None:
             self.sim.tick(now)
         if self.pir is not None:
             try:
@@ -194,8 +194,7 @@ class Bench:
             return self.log("Reed toggle requires virtual ESP32")
         new_closed = not self.sim.doors[idx]
         self.sim.set_door(idx, new_closed)
-        self.sim.tick()
-        if self.link:
+        if self._loop is None and self.link:
             self.link.step()
         self.log(f"ESP32 Reed [{node.DOORS[idx]}] -> {'CLOSED' if new_closed else 'OPEN'}")
 
@@ -203,8 +202,7 @@ class Bench:
         if not self.sim:
             return self.log("Weight simulation requires virtual ESP32")
         self.sim.set_weight(slot, max(0, self.sim.weights[slot] + delta_g))
-        self.sim.tick()
-        if self.link:
+        if self._loop is None and self.link:
             self.link.step()
         self.log(f"Slot {slot+1} raw={self.sim.weights[slot]}g tare={self.sim.tare_g[slot]}g -> net={self.sim.net_weight(slot)}g")
 
@@ -212,8 +210,7 @@ class Bench:
         if not self.sim:
             return self.log("Tare simulation requires virtual ESP32")
         self.sim.set_tare(slot, self.sim.tare_g[slot] + delta_g)
-        self.sim.tick()
-        if self.link:
+        if self._loop is None and self.link:
             self.link.step()
         self.log(f"Slot {slot+1} tare={self.sim.tare_g[slot]}g (raw={self.sim.weights[slot]}g -> net={self.sim.net_weight(slot)}g)")
 

@@ -265,6 +265,7 @@ class VirtualEsp32:
 
     def __init__(self, master_fd: int, slave_fd: int):
         self.fd, self.slave_fd = master_fd, slave_fd
+        self._lock = threading.Lock()
         os.set_blocking(self.fd, False)
         self.rx_buf = bytearray()
         self.tx_seq, self.last_rx_seq = 0, 0
@@ -319,31 +320,32 @@ class VirtualEsp32:
         return max(-32768, min(32767, self.weights[slot] - self.tare_g[slot]))
 
     def tick(self, now: float | None = None):
-        now = time.monotonic() if now is None else now
-        try:
-            while chunk := os.read(self.fd, 128):
-                for b in chunk:
-                    if b == 0:
-                        if self.rx_buf:
-                            raw = bytes(self.rx_buf); self.rx_buf.clear()
-                            self._on_frame(raw, now)
-                    else:
-                        self.rx_buf.append(b)
-                        if len(self.rx_buf) > 32:
-                            self.rx_buf.clear()
-        except BlockingIOError:
-            pass
-        except OSError:
-            return
-        for i in range(4):
-            if not self.locks[i] and not self.opened[i] and self.ttl_end[i] and now >= self.ttl_end[i]:
-                self.locks[i], self.ttl_end[i] = True, 0.0
-                self._send(T_RESULT, struct.pack("<BBBB", 0, i, 1, 0))
-        if now - self.last_state_at >= 0.1:
-            self.last_state_at = now
-            closed_bits = sum((1 << i) for i, c in enumerate(self.doors) if c)
-            locked_bits = sum((1 << i) for i, l in enumerate(self.locks) if l)
-            self._send(T_STATE, struct.pack("<hhBBB", self.net_weight(0), self.net_weight(1), closed_bits, locked_bits, self.faults))
+        with self._lock:
+            now = time.monotonic() if now is None else now
+            try:
+                while chunk := os.read(self.fd, 128):
+                    for b in chunk:
+                        if b == 0:
+                            if self.rx_buf:
+                                raw = bytes(self.rx_buf); self.rx_buf.clear()
+                                self._on_frame(raw, now)
+                        else:
+                            self.rx_buf.append(b)
+                            if len(self.rx_buf) > 32:
+                                self.rx_buf.clear()
+            except BlockingIOError:
+                pass
+            except OSError:
+                return
+            for i in range(4):
+                if not self.locks[i] and not self.opened[i] and self.ttl_end[i] and now >= self.ttl_end[i]:
+                    self.locks[i], self.ttl_end[i] = True, 0.0
+                    self._send(T_RESULT, struct.pack("<BBBB", 0, i, 1, 0))
+            if now - self.last_state_at >= 0.1:
+                self.last_state_at = now
+                closed_bits = sum((1 << i) for i, c in enumerate(self.doors) if c)
+                locked_bits = sum((1 << i) for i, l in enumerate(self.locks) if l)
+                self._send(T_STATE, struct.pack("<hhBBB", self.net_weight(0), self.net_weight(1), closed_bits, locked_bits, self.faults))
 
     def _on_frame(self, raw: bytes, now: float):
         try:
@@ -417,7 +419,7 @@ class SerialLink:
         self.last_rx, self.last_state = -math.inf, None
         self.rx_buf, self.bad_frames, self.unknown_types = bytearray(), 0, set()
         self.tx_seq, self.last_rx_seq, self._acked_seq = 0, 0, 0
-        self._cv, self._tx_lock = threading.Condition(), threading.Lock()
+        self._cv, self._tx_lock, self._rx_lock = threading.Condition(), threading.Lock(), threading.Lock()
         self._results: dict[int, tuple[int, int, int]] = {}
         self.events: deque[tuple[str, dict]] = deque()
         if start_thread:
@@ -443,10 +445,14 @@ class SerialLink:
                 time.sleep(0.2)
 
     def step(self):
-        if hasattr(self, "sim"):
-            self.sim.tick()
-        if getattr(self.port, "in_waiting", 0) > 0:
-            self.feed(self.port.read(self.port.in_waiting))
+        with self._rx_lock:
+            if hasattr(self, "sim"):
+                self.sim.tick()
+            if (n := getattr(self.port, "in_waiting", 0)) > 0:
+                try:
+                    self.feed(self.port.read(n))
+                except OSError:
+                    pass
 
     def _note_bad(self):
         self.bad_frames += 1
