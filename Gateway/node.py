@@ -293,28 +293,31 @@ class VirtualEsp32:
             pass
 
     def set_door(self, idx: int, closed: bool):
-        if self.doors[idx] == closed:
-            return
-        self.doors[idx] = closed
-        self._send(T_DOOR, bytes([idx, int(closed)]))
-        if not closed:
-            if self.locks[idx]:
-                self._send(T_ALERT, bytes([1, idx]))             # forced_door
-            else:
-                self.opened[idx] = True
-            if not self.doors[idx ^ 1]:
-                self._send(T_ALERT, bytes([3, idx]))             # interlock_fault (both doors of slot open)
-        elif not self.locks[idx] and self.opened[idx]:
-            self.locks[idx], self.opened[idx], self.ttl_end[idx] = True, False, 0.0
-            self._send(T_RESULT, struct.pack("<BBBB", 0, idx, 1, 0))   # self-relock on close
+        with self._lock:
+            if self.doors[idx] == closed:
+                return
+            self.doors[idx] = closed
+            self._send(T_DOOR, bytes([idx, int(closed)]))
+            if not closed:
+                if self.locks[idx]:
+                    self._send(T_ALERT, bytes([1, idx]))             # forced_door
+                else:
+                    self.opened[idx] = True
+                if not self.doors[idx ^ 1]:
+                    self._send(T_ALERT, bytes([3, idx]))             # interlock_fault (both doors of slot open)
+            elif not self.locks[idx] and self.opened[idx]:
+                self.locks[idx], self.opened[idx], self.ttl_end[idx] = True, False, 0.0
+                self._send(T_RESULT, struct.pack("<BBBB", 0, idx, 1, 0))   # self-relock on close
 
     def set_weight(self, slot: int, grams: int):
-        self.weights[slot] = max(-32768, min(32767, int(grams)))
-        self.last_state_at = 0.0
+        with self._lock:
+            self.weights[slot] = max(-32768, min(32767, int(grams)))
+            self.last_state_at = 0.0
 
     def set_tare(self, slot: int, grams: int):
-        self.tare_g[slot] = max(-32768, min(32767, int(grams)))
-        self.last_state_at = 0.0
+        with self._lock:
+            self.tare_g[slot] = max(-32768, min(32767, int(grams)))
+            self.last_state_at = 0.0
 
     def net_weight(self, slot: int) -> int:
         return max(-32768, min(32767, self.weights[slot] - self.tare_g[slot]))
@@ -422,6 +425,7 @@ class SerialLink:
         self._cv, self._tx_lock, self._rx_lock = threading.Condition(), threading.Lock(), threading.Lock()
         self._results: dict[int, tuple[int, int, int]] = {}
         self.events: deque[tuple[str, dict]] = deque()
+        self._threaded = start_thread
         if start_thread:
             self.send_sync(wait=False)
             threading.Thread(target=self._reader_loop, daemon=True, name="esp32-uart").start()
@@ -445,6 +449,8 @@ class SerialLink:
                 time.sleep(0.2)
 
     def step(self):
+        if self._threaded:
+            return
         with self._rx_lock:
             if hasattr(self, "sim"):
                 self.sim.tick()
@@ -524,14 +530,15 @@ class SerialLink:
     def _wait_for(self, pred, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            self.step()
+            if not self._threaded:
+                self.step()
             with self._cv:
                 if pred():
                     return True
                 rem = deadline - time.monotonic()
-                if rem > 0 and not hasattr(self.port, "in_waiting"):
+                if rem > 0 and (self._threaded or not hasattr(self.port, "in_waiting")):
                     self._cv.wait(timeout=min(rem, 0.02))
-            if hasattr(self.port, "in_waiting"):
+            if not self._threaded and hasattr(self.port, "in_waiting"):
                 time.sleep(0.002)
         return False
 

@@ -78,6 +78,7 @@ uv run python scripts/download_models.py
 journalctl -u vault-gateway -f          # follow live logs
 sudo systemctl status vault-gateway     # check service health
 sudo systemctl restart vault-gateway    # restart after editing .env
+uv run python scripts/tui.py            # attach interactive Textual frontend to the live service (no stop needed)
 ```
 
 To run interactively in a terminal, stop the service first so two copies don't fight over the `gateway` client ID:

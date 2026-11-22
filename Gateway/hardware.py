@@ -159,14 +159,24 @@ async def sense_loop(gw):
 
             capturing = getattr(gw, "capturing", False)
             awake = camera_should_wake(present, gw.waiting, now < gw.paused_until, session_done, capturing) and bool(CAMERA)
+            cam_lock = getattr(gw, "cam_lock", None)
             if awake and cam is None:
                 try:
-                    cam, gw.camera_ok = await asyncio.to_thread(open_camera), True
+                    if cam_lock:
+                        async with cam_lock:
+                            cam, gw.camera_ok = await asyncio.to_thread(open_camera), True
+                            gw.cam = cam
+                    else:
+                        cam, gw.camera_ok = await asyncio.to_thread(open_camera), True
                 except Exception:
                     log.warning("camera open failed; marking camera down")
                     cam, gw.camera_ok = None, False
             elif not awake and cam:
-                cam[1](); cam = None
+                if cam_lock:
+                    async with cam_lock:
+                        cam[1](); cam = None; gw.cam = None
+                else:
+                    cam[1](); cam = None
 
             if gw.matrix:
                 gw.matrix.show("face" if awake else "clear", now=now)
@@ -187,7 +197,12 @@ async def sense_loop(gw):
                 alerted, last_alert = True, now
 
             if cam and gw.client and not capturing:
-                if (frame := await asyncio.to_thread(cam[0])) and await gw.attempt(frame):
+                if cam_lock:
+                    async with cam_lock:
+                        frame = await asyncio.to_thread(cam[0]) if cam else None
+                else:
+                    frame = await asyncio.to_thread(cam[0])
+                if frame and await gw.attempt(frame):
                     session_done = True
         except MqttError:
             pass

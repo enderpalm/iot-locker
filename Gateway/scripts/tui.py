@@ -1,318 +1,66 @@
-"""Textual end-to-end SSH TUI for Raspberry Pi Gateway + Virtual ESP32 over UART (pty) + Cloud/Local MQTT.
-Run on the Pi (stop the background service first so both don't share client ID `gateway`):
-  sudo systemctl stop vault-gateway
-  cd ~/gateway && uv run --env-file .env python scripts/tui.py"""
-import asyncio, logging, os, sys, threading, time
-from collections import deque
+"""Textual SSH frontend that attaches to the live `vault-gateway.service` over its local Unix socket.
+Run on the Pi while `vault-gateway.service` is running (attach/detach anytime without dropping MQTT):
+  cd ~/gateway && uv run python scripts/tui.py"""
+import asyncio, json, os, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import gateway, hardware, node
+import hardware, node
 
-MATRIX_CYCLE = ("face", "slot_1", "slot_2", "check", "cross", "clear")
+DEFAULT_SOCK = os.environ.get("CONTROL_SOCK", "/tmp/vault-gateway.sock")
 
 
-class Bench:
-    """Hardware + Virtual ESP32 (UART pty) + MQTT controller shared by tests and the Textual UI."""
+class GatewayClient:
+    """Thin async NDJSON Unix-socket client for gateway.Gateway.serve_control()."""
 
-    def __init__(self, on_log=None):
-        self.logs: deque[str] = deque(maxlen=200)
-        self._on_log = on_log
-        self.gw = gateway.Gateway()
-        self.pir = self.light = self.imu = self.matrix = self.cam = self.link = None
-        self.sim: node.VirtualEsp32 | None = None
-        self.lux: float | None = None
-        self.pir_raw = self.present = self.shake = self.auto_face = False
-        self.last_seen, self.tilt_deg = -1e9, None
-        self.pir_active_hist: deque[tuple[float, float]] = deque()
-        self.dark_alerted, self.last_dark_alert, self._prev_poll = False, -1e9, time.monotonic()
-        self.node_snap: dict | None = None
-        self.node_err: str | None = None
-        self.matrix_idx, self.enroll_uid = 0, 1
-        self.last_ai: dict = {"status": "idle", "latency_ms": 0}
-        self._loop: asyncio.AbstractEventLoop | None = None
+    def __init__(self, sock_path: str = DEFAULT_SOCK):
+        self.sock_path = sock_path
+        self.reader: asyncio.StreamReader | None = None
+        self.writer: asyncio.StreamWriter | None = None
+        self.connected = False
 
-    def log(self, msg: str):
-        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
-        self.logs.appendleft(line)
-        if self._on_log:
-            self._on_log(line)
+    async def connect(self):
+        self.reader, self.writer = await asyncio.open_unix_connection(self.sock_path)
+        self.connected = True
 
-    def init_virtual_esp32(self):
-        self.sim, self.link = node.open_virtual_esp32(start_threads=False)
-        for _ in range(15):
-            self.sim.tick()
-            self.link.step()
-            time.sleep(0.005)
-        self.gw.node = node.Node(self.link, imu=self.imu)
-
-    def init_hardware(self, *, start_mqtt: bool = True):
-        if not hardware.PIR_PIN and os.path.exists("/sys/class/gpio"):
-            hardware.PIR_PIN = os.environ.get("PIR_PIN", "5")
-        if not hardware.LIGHT_I2C_ADDR and os.path.exists("/dev/i2c-1"):
-            hardware.LIGHT_I2C_ADDR = os.environ.get("LIGHT_I2C_ADDR", "0x23")
-        if not node.IMU_I2C_ADDR and os.path.exists("/dev/i2c-1"):
-            node.IMU_I2C_ADDR = os.environ.get("IMU_I2C_ADDR", "0x68")
-        if not hardware.MATRIX_SPI and os.path.exists("/dev/spidev0.0"):
-            hardware.MATRIX_SPI = os.environ.get("MATRIX_SPI", "0:0")
-        if not hardware.CAMERA and os.path.exists("/dev/video0"):
-            hardware.CAMERA = os.environ.get("CAMERA", "picamera2")
-
-        for name, fn, attr in (
-            (f"PIR (GPIO {hardware.PIR_PIN or 'off'})", hardware.open_pir, "pir"),
-            (f"BH1750 ({hardware.LIGHT_I2C_ADDR or 'off'})", hardware.open_light, "light"),
-            (f"MPU6050 ({node.IMU_I2C_ADDR or 'off'})", node.open_imu, "imu"),
-            (f"MAX7219 ({hardware.MATRIX_SPI or 'off'})", hardware.open_matrix, "matrix"),
-        ):
-            try:
-                val = fn()
-                setattr(self, attr, val)
-                self.log(f"{name}: {'READY' if val is not None else 'off'}")
-            except Exception as err:
-                self.log(f"{name}: ERROR ({err})")
-
-        cfg = node.NODE_SERIAL_PORT or node.NODE_I2C_ADDR
-        if not cfg or cfg in ("fake", "sim", "pty"):
-            self.init_virtual_esp32()
-            self.log(f"ESP32 (Virtual UART pty {self.link.port.name}): READY (fw={self.link.fw})")
-        else:
-            try:
-                self.link = node.open_node()
-                self.gw.node = node.Node(self.link, imu=self.imu)
-                self.log(f"ESP32 ({cfg}): READY")
-            except Exception as err:
-                self.log(f"ESP32 ({cfg}): ERROR ({err})")
-
-        self.gw.matrix = self.matrix
-        if self.matrix:
-            self.matrix.show("face", hold_s=5.0)
-        models_ok = gateway.load_face_models()
-        self.log(f"ONNX Models: {'LOADED (YuNet+SFace+MiniFAS)' if models_ok else 'missing'}")
-        if start_mqtt and gateway.MQTT_HOST and gateway.MQTT_HOST != "broker.example.com":
-            threading.Thread(target=self._mqtt_thread, daemon=True, name="tui-mqtt").start()
-
-    def _mqtt_thread(self):
-        self._loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self._loop)
-        orig_pub, orig_on_msg = self.gw.pub, self.gw.on_message
-
-        async def wrapped_pub(topic: str, payload: dict, retain=False, qos=1):
-            if not topic.endswith("/telemetry") and not topic.endswith("/light"):
-                self.log(f"MQTT TX -> {topic}: {payload}")
-            await orig_pub(topic, payload, retain=retain, qos=qos)
-
-        async def wrapped_on_msg(topic: str, m: dict):
-            self.log(f"MQTT RX <- {topic}: {m}")
-            await orig_on_msg(topic, m)
-
-        self.gw.pub, self.gw.on_message = wrapped_pub, wrapped_on_msg
-
-        async def runner():
-            await asyncio.gather(self.gw.run(), self._node_bg_loop())
-
-        self._loop.run_until_complete(runner())
-
-    async def _node_bg_loop(self):
-        last_light = 0.0
-        while True:
-            now = time.monotonic()
-            await self.step_async(now)
-            if self.gw.client and self.lux is not None and now - last_light >= hardware.LIGHT_EVERY_S:
-                last_light = now
-                try:
-                    await self.gw.pub("locker/gateway/light", {"lux": self.lux}, qos=0)
-                except Exception:
-                    pass
-            await asyncio.sleep(node.NODE_POLL_S)
-
-    async def check_pir_alert_async(self, *, pir_active: bool, now: float, dt: float):
-        if pir_active:
-            self.pir_active_hist.append((now, min(dt, 1.0)))
-        while self.pir_active_hist and self.pir_active_hist[0][0] <= now - hardware.MOTION_WINDOW_S:
-            self.pir_active_hist.popleft()
-        if not self.present and not pir_active:
-            self.dark_alerted = False
-        if self.gw.client and hardware.motion_alert_due(self.pir_active_hist, now, self.lux, self.dark_alerted, self.last_dark_alert):
-            self.dark_alerted, self.last_dark_alert = True, now
-            await self.gw.pub("locker/alert/after_hours_motion", {
-                "type": "after_hours_motion", "door": None,
-                "detail": f"motion for {hardware.MOTION_CONFIRM_S:g} s in the dark ({self.lux:.0f} lux)"})
-
-    async def step_async(self, now: float | None = None):
-        now = time.monotonic() if now is None else now
-        if self.sim:
-            self.sim.tick(now)
-        if self.gw.node:
-            await self.gw.node.tick(self.gw, now)
-            self.node_snap = self.gw.node.prev
-            if self.node_snap and "tilt_deg" in self.node_snap:
-                self.tilt_deg = self.node_snap["tilt_deg"]
-                self.shake = bool(self.node_snap.get("shake"))
-
-    def poll_sensors(self):
-        now = time.monotonic()
-        dt, self._prev_poll = min(now - self._prev_poll, 1.0), now
-        if self.sim and self._loop is None:
-            self.sim.tick(now)
-        if self.pir is not None:
-            try:
-                self.pir_raw = bool(self.pir.is_active)
-                if self.pir_raw:
-                    self.last_seen = now
-                was_present = self.present
-                self.present = (now - self.last_seen) < hardware.PIR_HOLD_S
-                self.gw.present = self.present
-                if self._loop and self.gw.client:
-                    if self.present != was_present:
-                        asyncio.run_coroutine_threadsafe(
-                            self.gw.pub("locker/gateway/presence", {"present": self.present}, qos=0), self._loop
-                        )
-                    asyncio.run_coroutine_threadsafe(
-                        self.check_pir_alert_async(pir_active=self.pir_raw, now=now, dt=dt), self._loop
-                    )
-            except Exception as err:
-                self.log(f"PIR error: {err}")
-                self.pir = None
-        if self.light is not None:
-            try:
-                self.lux = round(self.light(), 1)
-                self.gw.lux = self.lux
-            except Exception as err:
-                self.log(f"BH1750 error: {err}")
-        if self.imu is not None and self._loop is None:
-            if (res := self.imu.sample(now)) is not None:
-                self.tilt_deg, self.shake = res
-        if self.link is not None and self._loop is None:
-            try:
-                self.node_snap = self.link.read(now)
-                self.node_err = None
-            except Exception as err:
-                self.node_err = str(err)
-
-    def toggle_reed(self, idx: int):
-        if not self.sim:
-            return self.log("Reed toggle requires virtual ESP32")
-        new_closed = not self.sim.doors[idx]
-        self.sim.set_door(idx, new_closed)
-        if self._loop is None and self.link:
-            self.link.step()
-        self.log(f"ESP32 Reed [{node.DOORS[idx]}] -> {'CLOSED' if new_closed else 'OPEN'}")
-
-    def adjust_weight(self, slot: int, delta_g: int):
-        if not self.sim:
-            return self.log("Weight simulation requires virtual ESP32")
-        self.sim.set_weight(slot, max(0, self.sim.weights[slot] + delta_g))
-        if self._loop is None and self.link:
-            self.link.step()
-        self.log(f"Slot {slot+1} raw={self.sim.weights[slot]}g tare={self.sim.tare_g[slot]}g -> net={self.sim.net_weight(slot)}g")
-
-    def adjust_tare(self, slot: int, delta_g: int):
-        if not self.sim:
-            return self.log("Tare simulation requires virtual ESP32")
-        self.sim.set_tare(slot, self.sim.tare_g[slot] + delta_g)
-        if self._loop is None and self.link:
-            self.link.step()
-        self.log(f"Slot {slot+1} tare={self.sim.tare_g[slot]}g (raw={self.sim.weights[slot]}g -> net={self.sim.net_weight(slot)}g)")
-
-    def toggle_door_lock(self, idx: int):
-        if not self.link:
-            return self.log("No ESP32 link configured")
-        door = node.DOORS[idx]
-        cur_lock = (self.node_snap or {}).get("locks", {}).get(door, "locked")
-        res = self.link.unlock(door, 60) if cur_lock == "locked" else self.link.lock(door)
-        self.log(f"UART CMD ({door}): {res}")
-
-    def ensure_cam(self) -> bool:
-        if self.cam is not None:
-            return True
-        if not hardware.CAMERA:
-            if gateway.FAKE_EMBED:
-                self.cam = (lambda: "fake_frame", lambda: None)
-                return True
-            self.log("CAMERA is empty")
+    async def send(self, cmd: dict):
+        if not self.writer or not self.connected:
             return False
         try:
-            self.cam = hardware.open_camera()
-            self.log(f"Camera ({hardware.CAMERA}) opened")
+            self.writer.write((json.dumps(cmd) + "\n").encode())
+            await self.writer.drain()
             return True
-        except Exception as err:
-            self.log(f"Camera open failed: {err}")
+        except OSError:
+            self.connected = False
             return False
 
-    def run_face_once(self, enroll: bool = False):
-        if not self.ensure_cam():
-            return
-        t0 = time.monotonic()
-        try:
-            frame = self.cam[0]()
-            if not frame:
-                return self.log("Camera returned empty frame")
-            if not enroll and self._loop and self.gw.client and self.gw.waiting:
-                asyncio.run_coroutine_threadsafe(self.gw.attempt(frame), self._loop)
-            emb, live_score, _crop, hint = gateway._analyze_frame(frame)
-            dt_ms = int((time.monotonic() - t0) * 1000)
-            if emb is None:
-                self.last_ai = {"status": f"rejected ({hint})", "latency_ms": dt_ms}
-                self.log(f"AI Face: {hint} ({dt_ms} ms)")
-                if self.matrix:
-                    self.matrix.show("cross", hold_s=1.5)
-                return
-            if enroll:
-                uid = self.enroll_uid
-                known = gateway.load_known()
-                known.setdefault(uid, []).append(emb)
-                known[uid] = known[uid][-5:]
-                gateway.save_known(known)
-                self.gw.known = known
-                self.last_ai = {"status": f"ENROLLED user {uid} ({len(known[uid])}x)", "live": live_score, "latency_ms": dt_ms}
-                self.log(f"AI Enrolled user {uid} (samples={len(known[uid])}, live={live_score}, {dt_ms} ms)")
-                if self.matrix:
-                    self.matrix.show("check", hold_s=2.0)
-                return
-            known = gateway.load_known()
-            waiting = self.gw.waiting or set(known.keys()) or {1}
-            best, score, match, compared = gateway.decide(emb, waiting, known, gateway.MATCH_THRESHOLD)
-            band = gateway.liveness_band(live_score)
-            self.last_ai = {
-                "status": "MATCH" if (match and band == "pass") else ("SPOOF/UNCERTAIN" if match else "NO MATCH"),
-                "best_uid": best, "score": score, "live": live_score, "band": band, "latency_ms": dt_ms,
-            }
-            self.log(f"AI Face: best=u{best} cos={score:.3f} match={match} live={live_score} ({band}) [{dt_ms} ms]")
-            if self.matrix:
-                self.matrix.show("slot_1" if (match and band == "pass") else "cross", hold_s=2.0)
-        except Exception as err:
-            self.log(f"AI error: {err}")
+    async def recv(self) -> dict | None:
+        if not self.reader:
+            return None
+        raw = await self.reader.readline()
+        if not raw:
+            self.connected = False
+            return None
+        return json.loads(raw)
 
-    def cycle_matrix(self):
-        if not self.matrix:
-            self.matrix = hardware.MatrixDisplay(lambda _b: None)
-        icon = MATRIX_CYCLE[self.matrix_idx % len(MATRIX_CYCLE)]
-        self.matrix_idx += 1
-        self.matrix.show(icon, hold_s=5.0)
-        self.log(f"MAX7219 -> '{icon}'")
-
-    def close(self):
-        if self.cam:
-            self.cam[1]()
-        if self.sim:
-            self.sim.close()
+    async def close(self):
+        self.connected = False
+        if self.writer:
+            self.writer.close()
+            try:
+                await self.writer.wait_closed()
+            except Exception:
+                pass
+        self.reader = self.writer = None
 
 
-def run_textual():
+def run_textual(sock_path: str = DEFAULT_SOCK):
     from textual.app import App, ComposeResult
     from textual.containers import Horizontal, Vertical
     from textual.widgets import Button, Footer, Header, RichLog, Static
 
-    # Silence stdlib stdout logging so it never corrupts the Textual screen; route logs into the RichLog widget
-    class _GuiLogHandler(logging.Handler):
-        def __init__(self, cb):
-            super().__init__()
-            self.cb = cb
-        def emit(self, record):
-            self.cb(f"[dim]{record.name}:[/dim] {record.getMessage()}")
-
     class LockerTui(App):
-        TITLE = "Anti-Fanum Tax Vault — End-to-End Pi + UART ESP32 + MQTT Console"
+        TITLE = "Anti-Fanum Tax Vault — Gateway Console (Frontend -> vault-gateway.service)"
         CSS = """
         Screen { layout: vertical; }
         #top { height: auto; max-height: 15; }
@@ -340,13 +88,17 @@ def run_textual():
 
         def __init__(self):
             super().__init__()
-            self.bench = Bench(on_log=self._push_log)
+            self.client = GatewayClient(sock_path)
+            self.state: dict | None = None
+            self.enroll_uid = 1
+            self.auto_face = False
+            self._conn_task: asyncio.Task | None = None
 
         def compose(self) -> ComposeResult:
             yield Header(show_clock=True)
             with Horizontal(id="top"):
-                yield Static("Starting Pi sensors...", id="pi-box", classes="box")
-                yield Static("Starting Virtual ESP32...", id="esp-box", classes="box")
+                yield Static(f"Connecting to vault-gateway ({sock_path})...", id="pi-box", classes="box")
+                yield Static("Waiting for service state...", id="esp-box", classes="box")
                 yield Static("", id="mat-box", classes="box")
             with Vertical(id="controls"):
                 with Horizontal(classes="btn-row"):
@@ -377,58 +129,85 @@ def run_textual():
                     yield Button("[c] Calib IMU", id="imu-cal")
                     yield Button("[l] Matrix", id="mat-cyc")
                     yield Button("Clear Log", id="log-clr")
-            yield RichLog(id="log-box", highlight=True, markup=True, wrap=True, max_lines=300)
+            yield RichLog(id="log-box", highlight=True, markup=False, wrap=True, max_lines=300)
             yield Footer()
 
-        def _push_log(self, text: str):
+        def _write_log(self, line: str):
             try:
-                log_w = self.query_one("#log-box", RichLog)
-                if threading.current_thread() is threading.main_thread():
-                    log_w.write(text)
-                else:
-                    self.call_from_thread(log_w.write, text)
+                self.query_one("#log-box", RichLog).write(line)
             except Exception:
                 pass
 
         def on_mount(self):
-            root_log = logging.getLogger()
-            root_log.handlers.clear()
-            root_log.setLevel(logging.INFO)
-            root_log.addHandler(_GuiLogHandler(self._push_log))
-            self.bench.init_hardware(start_mqtt=True)
-            self.set_interval(0.25, self._tick_ui)
+            self._conn_task = asyncio.create_task(self._socket_loop())
+            self.set_interval(1.0, self._auto_face_tick)
 
-        def _tick_ui(self):
-            b = self.bench
-            b.poll_sensors()
-            if b.auto_face:
-                threading.Thread(target=b.run_face_once, kwargs={"enroll": False}, daemon=True).start()
+        async def _auto_face_tick(self):
+            if self.auto_face and self.client.connected:
+                await self.client.send({"cmd": "face"})
 
-            mqtt_st = f"[green]CONNECTED ({gateway.MQTT_HOST})[/green]" if b.gw.client else f"[yellow]CONNECTING ({gateway.MQTT_HOST})[/yellow]"
-            pir_st = f"[green]HIGH (PRESENT)[/green]" if b.present else "[dim]LOW (idle)[/dim]"
-            lux_st = f"{b.lux:6.1f} lux ({'[yellow]DARK[/yellow]' if b.lux < hardware.LUX_DARK else '[green]BRIGHT[/green]'})" if b.lux is not None else "OFF"
-            imu_st = (f"[red]TILT={b.tilt_deg:.1f}° SHAKE={b.shake}[/red]"
-                      if ((b.tilt_deg or 0) >= node.TILT_ALERT_DEG or b.shake)
-                      else f"[green]tilt={b.tilt_deg:.1f}° shake={b.shake}[/green]") if b.tilt_deg is not None else "OFF"
-            known = gateway.load_known()
-            ai = b.last_ai
+        async def _socket_loop(self):
+            announced_wait = False
+            while True:
+                try:
+                    await self.client.connect()
+                    announced_wait = False
+                    self._write_log(f"[tui] Attached to vault-gateway ({sock_path})")
+                    while (msg := await self.client.recv()) is not None:
+                        mtype = msg.get("type")
+                        if mtype == "log":
+                            self._write_log(msg.get("line", ""))
+                        elif mtype == "state":
+                            self.state = msg.get("data")
+                            self._render_state()
+                    self._write_log("[tui] Disconnected from vault-gateway; waiting to reattach...")
+                except OSError:
+                    if not announced_wait:
+                        self._write_log(f"[tui] Waiting for vault-gateway.service ({sock_path})... Run: sudo systemctl start vault-gateway")
+                        announced_wait = True
+                self.state = None
+                self._render_state()
+                await self.client.close()
+                await asyncio.sleep(1.0)
+
+        def _render_state(self):
+            s = self.state
+            if not s:
+                self.query_one("#pi-box", Static).update(
+                    f"[bold]Pi Gateway & AI[/bold]  Service: [red]OFFLINE[/red]\n"
+                    f"Waiting for [cyan]{sock_path}[/cyan]\n"
+                    f"Start service: [bold]sudo systemctl enable --now vault-gateway[/bold]"
+                )
+                self.query_one("#esp-box", Static).update("[bold]ESP32 UART[/bold]\n[dim]Not attached[/dim]")
+                return
+
+            mqtt_st = f"[green]CONNECTED ({s['mqtt_host']})[/green]" if s["mqtt_connected"] else f"[yellow]CONNECTING ({s['mqtt_host']})[/yellow]"
+            pir_st = "[green]HIGH (PRESENT)[/green]" if s["present"] else "[dim]LOW (idle)[/dim]"
+            lux = s["lux"]
+            lux_st = f"{lux:6.1f} lux ({'[yellow]DARK[/yellow]' if lux < s['lux_dark'] else '[green]BRIGHT[/green]'})" if lux is not None else "OFF"
+            tilt, shake = s.get("tilt_deg"), s.get("shake", False)
+            imu_st = (f"[red]TILT={tilt:.1f}° SHAKE={shake}[/red]"
+                      if ((tilt or 0) >= s.get("tilt_alert_deg", 20.0) or shake)
+                      else f"[green]tilt={tilt:.1f}° shake={shake}[/green]") if tilt is not None else "OFF"
+            ai = s.get("last_ai") or {}
             pi_txt = (
-                f"[bold]Pi Gateway & AI[/bold]  MQTT: {mqtt_st}\n"
-                f"PIR (GPIO {hardware.PIR_PIN or '-'}): {pir_st}  |  BH1750: {lux_st}\n"
+                f"[bold]Pi Gateway (service)[/bold]  MQTT: {mqtt_st}\n"
+                f"PIR (GPIO {s.get('pir_pin') or '-'}): {pir_st}  |  BH1750: {lux_st}\n"
                 f"MPU6050: {imu_st}\n"
-                f"Waiting owners (from Web): [cyan]{sorted(b.gw.waiting)}[/cyan]  |  Enrolled: {sorted(known.keys())} (target UID={b.enroll_uid})\n"
-                f"AI ({hardware.CAMERA or 'off'}, auto={b.auto_face}): [bold]{ai.get('status')}[/bold] "
+                f"Waiting owners (from Web): [cyan]{s.get('waiting', [])}[/cyan]  |  Enrolled: {s.get('enrolled', [])} (target UID={self.enroll_uid})\n"
+                f"AI ({s.get('camera') or 'off'}, auto={self.auto_face}): [bold]{ai.get('status', 'idle')}[/bold] "
                 f"cos={ai.get('score', '-')} live={ai.get('live', '-')} ({ai.get('band', '-')}) [{ai.get('latency_ms', 0)}ms]"
             )
             self.query_one("#pi-box", Static).update(pi_txt)
 
-            uart_dev = getattr(getattr(b.link, "port", None), "name", "pty")
-            if b.node_snap:
-                w, d, lk = b.node_snap.get("weight_g", {}), b.node_snap.get("doors", {}), b.node_snap.get("locks", {})
-                rw = getattr(b.sim, "weights", [0, 0]) if b.sim else [w.get("1", 0), w.get("2", 0)]
-                tw = getattr(b.sim, "tare_g", [0, 0]) if b.sim else [0, 0]
+            snap = s.get("node")
+            if snap:
+                w, d, lk = snap.get("weight_g", {}), snap.get("doors", {}), snap.get("locks", {})
+                rw = s.get("raw_weights") or [w.get("1", 0), w.get("2", 0)]
+                tw = s.get("tare_g") or [0, 0]
+                sim_tag = "sim" if s.get("has_sim") else "hw"
                 lines = [
-                    f"[bold]ESP32 over UART ({uart_dev}, fw={getattr(b.link, 'fw', '?')})[/bold]",
+                    f"[bold]ESP32 UART ({s.get('uart_dev')}, {sim_tag}, fw={s.get('fw')})[/bold]",
                     f"Slot 1: raw={rw[0]:4}g  tare={tw[0]:4}g -> [bold cyan]net={w.get('1', 0):4}g[/bold cyan]",
                     f"Slot 2: raw={rw[1]:4}g  tare={tw[1]:4}g -> [bold cyan]net={w.get('2', 0):4}g[/bold cyan]",
                 ]
@@ -441,20 +220,23 @@ def run_textual():
                 lines.append("  ".join(door_row[2:]))
                 esp_txt = "\n".join(lines)
             else:
-                esp_txt = f"[bold]ESP32 UART ({uart_dev})[/bold]\n[yellow]Waiting for STATE frame...[/yellow]"
+                esp_txt = f"[bold]ESP32 UART ({s.get('uart_dev')})[/bold]\n[yellow]Waiting for STATE frame...[/yellow]"
             self.query_one("#esp-box", Static).update(esp_txt)
 
-            icon = b.matrix.current if b.matrix else "clear"
+            icon = s.get("matrix_icon", "clear")
             color = "red" if icon == "cross" else "green"
             grid = [f"[bold]MAX7219 ({icon})[/bold]"]
             for rb in hardware.MATRIX_ICONS.get(icon, hardware.MATRIX_ICONS["clear"]):
                 grid.append(f"[{color}]" + "".join("██" if (rb >> (7 - bit)) & 1 else "··" for bit in range(8)) + f"[/{color}]")
             self.query_one("#mat-box", Static).update("\n".join(grid))
 
+        def _send(self, cmd: dict):
+            asyncio.create_task(self.client.send(cmd))
+
         def on_button_pressed(self, ev: Button.Pressed):
             bid = ev.button.id or ""
             if bid.startswith("reed-"): self.action_reed(int(bid.split("-")[1]))
-            elif bid.startswith("lock-"): self.bench.toggle_door_lock(int(bid.split("-")[1]))
+            elif bid.startswith("lock-"): self._send({"cmd": "lock_toggle", "idx": int(bid.split("-")[1])})
             elif bid.startswith("w-"):
                 _, s, d = bid.split("-", 2); self.action_w(int(s), int(d))
             elif bid.startswith("t-"):
@@ -462,31 +244,33 @@ def run_textual():
             elif bid == "uart-tare": self.action_uart_tare()
             elif bid == "ai-face": self.action_face()
             elif bid == "ai-enroll": self.action_enroll()
-            elif bid == "uid-inc": self.bench.enroll_uid += 1; self.bench.log(f"Enroll UID = {self.bench.enroll_uid}")
-            elif bid == "uid-dec": self.bench.enroll_uid = max(1, self.bench.enroll_uid - 1); self.bench.log(f"Enroll UID = {self.bench.enroll_uid}")
+            elif bid == "uid-inc": self.enroll_uid += 1; self._write_log(f"[tui] Enroll UID = {self.enroll_uid}")
+            elif bid == "uid-dec": self.enroll_uid = max(1, self.enroll_uid - 1); self._write_log(f"[tui] Enroll UID = {self.enroll_uid}")
             elif bid == "ai-auto": self.action_auto_face()
             elif bid == "imu-cal": self.action_calib_imu()
             elif bid == "mat-cyc": self.action_matrix()
             elif bid == "log-clr": self.query_one("#log-box", RichLog).clear()
 
-        def action_reed(self, idx: int): self.bench.toggle_reed(idx)
-        def action_w(self, slot: int, delta: int): self.bench.adjust_weight(slot, delta)
-        def action_tare(self, slot: int, delta: int): self.bench.adjust_tare(slot, delta)
-        def action_uart_tare(self):
-            if self.bench.link and hasattr(self.bench.link, "tare"):
-                self.bench.log(f"UART TARE -> slot1={self.bench.link.tare(0)}, slot2={self.bench.link.tare(1)}")
-        def action_face(self): threading.Thread(target=self.bench.run_face_once, kwargs={"enroll": False}, daemon=True).start()
-        def action_enroll(self): threading.Thread(target=self.bench.run_face_once, kwargs={"enroll": True}, daemon=True).start()
+        def action_reed(self, idx: int): self._send({"cmd": "reed", "idx": idx})
+        def action_w(self, slot: int, delta: int): self._send({"cmd": "weight", "slot": slot, "delta": delta})
+        def action_tare(self, slot: int, delta: int): self._send({"cmd": "tare", "slot": slot, "delta": delta})
+        def action_uart_tare(self): self._send({"cmd": "uart_tare"})
+        def action_face(self): self._send({"cmd": "face"})
+        def action_enroll(self): self._send({"cmd": "enroll", "uid": self.enroll_uid})
         def action_auto_face(self):
-            self.bench.auto_face = not self.bench.auto_face
-            self.bench.log(f"Auto-face: {'ON' if self.bench.auto_face else 'OFF'}")
-        def action_calib_imu(self):
-            self.bench.log(f"IMU calibrated: {self.bench.imu.calibrate()}" if self.bench.imu else "MPU6050 off")
-        def action_matrix(self): self.bench.cycle_matrix()
-        def on_unmount(self): self.bench.close()
+            self.auto_face = not self.auto_face
+            self._write_log(f"[tui] Auto-face: {'ON' if self.auto_face else 'OFF'}")
+        def action_calib_imu(self): self._send({"cmd": "calib_imu"})
+        def action_matrix(self): self._send({"cmd": "matrix"})
+
+        async def on_unmount(self):
+            if self._conn_task:
+                self._conn_task.cancel()
+            await self.client.close()
 
     LockerTui().run()
 
 
 if __name__ == "__main__":
-    run_textual()
+    sock = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_SOCK
+    run_textual(sock)

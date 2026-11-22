@@ -222,60 +222,92 @@ def test_virtual_esp32_uart_pty_end_to_end():
         sim.close()
 
 
-def test_tui_bench_end_to_end_esp32_sensors_and_web_unlock():
-    """Bench TUI controls virtual ESP32 reed switches & load cells over UART and reflects web unlock commands."""
+def test_tui_frontend_client_controls_live_gateway_service(tmp_path, monkeypatch):
+    """TUI GatewayClient attaches to Gateway.serve_control() over Unix socket and drives VirtualEsp32 + MQTT + AI."""
     import scripts.tui as tui
     from datetime import UTC, datetime
-    b = tui.Bench()
-    b.init_virtual_esp32()
+
+    monkeypatch.setattr(gateway, "EMBEDDINGS_FILE", tmp_path / "emb.json")
+    monkeypatch.setattr(gateway, "FAKE_EMBED", True)
+    sock_path = tmp_path / "gw.sock"
+    sim, link = node.open_virtual_esp32(start_threads=True)
     sent = []
 
     async def go():
+        gw = gateway.Gateway()
+        gw.node = node.Node(link)
+        gw.client = object()
+
         async def pub(topic, payload, retain=False, qos=1):
             sent.append((topic, payload))
-        b.gw.client = object()
-        b.gw.pub = pub
+        gw.pub = pub
 
-        # 1. Initial tick brings node online and sends telemetry over UART -> MQTT
-        await b.step_async(now=1.0)
+        ready = asyncio.Event()
+        srv_task = asyncio.create_task(gw.serve_control(sock_path, ready=ready))
+        await ready.wait()
+        # Wait for threaded VirtualEsp32 -> SerialLink initial STATE frame
+        for _ in range(30):
+            if link.last_state is not None:
+                break
+            await asyncio.sleep(0.02)
+        await gw.node.tick(gw, time.monotonic())
         assert any(t == "locker/node/status" and p.get("online") is True for t, p in sent)
 
-        # 2. Web/Bridge sends locker/node/cmd unlock for c1_out -> Pi sends UART CMD -> VirtualEsp32 unlocks servo
-        now_iso = datetime.now(UTC).isoformat()
-        await b.gw.on_message("locker/node/cmd", {"request_id": "web-1", "cmd": "unlock", "door": "c1_out", "ttl_s": 60, "ts": now_iso})
-        await b.step_async(now=1.2)
-        assert b.sim.locks[0] is False
-        assert any(t == "locker/node/ack" and p.get("request_id") == "web-1" and p.get("state") == "unlocked" for t, p in sent)
+        client = tui.GatewayClient(str(sock_path))
+        await client.connect()
+        try:
+            async def next_state():
+                for _ in range(20):
+                    msg = await asyncio.wait_for(client.recv(), timeout=2.0)
+                    if msg and msg.get("type") == "state":
+                        return msg["data"]
+                raise AssertionError("no state message received")
 
-        # 3. User in TUI toggles reed switch (opens c1_out), adds +500 g load cell weight, closes c1_out -> auto-relocks
-        b.toggle_reed(0)
-        b.adjust_weight(0, 500)
-        b.toggle_reed(0)
-        await b.step_async(now=2.5)
-        assert b.sim.locks[0] is True
-        doors_sent = [p for t, p in sent if t == "locker/node/door"]
-        assert [p["closed"] for p in doors_sent] == [False, True]
-        tels = [p for t, p in sent if t == "locker/node/telemetry"]
-        assert tels[-1]["weight_g"]["1"] == 500 and tels[-1]["locks"]["c1_out"] == "locked"
+            st0 = await next_state()
+            assert st0["mqtt_connected"] is True and st0["has_sim"] is True
 
-        # 4. User adjusts tare offset by +150 g in TUI -> net weight sent to web drops to 350 g; UART TARE zeroes net weight
-        b.adjust_tare(0, 150)
-        await b.step_async(now=3.6)
-        assert sent[-1][1]["weight_g"]["1"] == 350
-        b.link.tare(0)
-        await b.step_async(now=4.7)
-        assert sent[-1][1]["weight_g"]["1"] == 0 and b.sim.tare_g[0] == 500
+            # 1. Web sends unlock -> VirtualEsp32 unlocks servo over threaded pty UART
+            now_iso = datetime.now(UTC).isoformat()
+            await gw.on_message("locker/node/cmd", {"request_id": "web-1", "cmd": "unlock", "door": "c1_out", "ttl_s": 60, "ts": now_iso})
+            assert sim.locks[0] is False
+            assert any(t == "locker/node/ack" and p.get("request_id") == "web-1" and p.get("state") == "unlocked" for t, p in sent)
 
-        # 5. Emergent events in TUI: PIR in the dark raises after_hours_motion, and IMU shake/tilt raises tamper
-        b.lux = 5.0
-        b.gw.lux = 5.0
-        for step_i in range(20):
-            t_cur = 10.0 + step_i * 0.2
-            await b.check_pir_alert_async(pir_active=True, now=t_cur, dt=0.2)
-        assert any(t == "locker/alert/after_hours_motion" for t, _ in sent)
+            # 2. TUI frontend sends reed open -> +500 g weight -> reed close -> auto-relocks
+            await client.send({"cmd": "reed", "idx": 0})
+            await client.send({"cmd": "weight", "slot": 0, "delta": 500})
+            await client.send({"cmd": "reed", "idx": 0})
+            await asyncio.sleep(0.15)
+            await gw.node.tick(gw, time.monotonic() + 2.0)
+            assert sim.locks[0] is True
+            tels = [p for t, p in sent if t == "locker/node/telemetry"]
+            assert tels[-1]["weight_g"]["1"] == 500 and tels[-1]["locks"]["c1_out"] == "locked"
+
+            # 3. TUI frontend adjusts tare by +150 g -> net drops to 350 g; UART TARE zeroes net
+            await client.send({"cmd": "tare", "slot": 0, "delta": 150})
+            await asyncio.sleep(0.15)
+            await gw.node.tick(gw, time.monotonic() + 3.5)
+            assert [p for t, p in sent if t == "locker/node/telemetry"][-1]["weight_g"]["1"] == 350
+
+            await client.send({"cmd": "uart_tare"})
+            await asyncio.sleep(0.15)
+            await gw.node.tick(gw, time.monotonic() + 5.0)
+            assert [p for t, p in sent if t == "locker/node/telemetry"][-1]["weight_g"]["1"] == 0 and sim.tare_g[0] == 500
+
+            # 4. TUI frontend enrolls user 3 -> persisted to embeddings.json
+            await client.send({"cmd": "enroll", "uid": 3})
+            await asyncio.sleep(0.1)
+            assert 3 in gateway.load_known(path=tmp_path / "emb.json")
+        finally:
+            await client.close()
+            srv_task.cancel()
+            try:
+                await srv_task
+            except asyncio.CancelledError:
+                pass
+
     try:
         asyncio.run(go())
     finally:
-        b.close()
+        sim.close()
 
 
