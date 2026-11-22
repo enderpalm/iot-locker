@@ -1,10 +1,20 @@
 """Dev/simulation helpers kept out of production gateway.py and node.py:
 - FakeNode: in-memory ESP32 stub (NODE_SERIAL_PORT=fake)
 - VirtualEsp32 / open_virtual_esp32: real COBS+CRC-16 UART simulator over an OS pty (NODE_SERIAL_PORT=sim)
-- serve_control: local Unix-socket NDJSON bridge so scripts/tui.py attaches to vault-gateway.service"""
+- serve_control: local Unix-socket NDJSON bridge so scripts/tui.py attaches to vault-gateway.service
+- serve_cam_debug (python dev.py): live MJPEG camera debug stream (YuNet + SFace + MiniFAS overlay)"""
 import asyncio, copy, json, logging, os, struct, threading, time
 from collections import deque
 from pathlib import Path
+
+if __name__ == "__main__":
+    # Load Gateway/.env before importing hardware/inference so CAMERA_ROTATE, LIVE_PASS, etc. apply.
+    _env = Path(__file__).resolve().parent / ".env"
+    if _env.exists():
+        for _raw in _env.read_text().splitlines():
+            if (_line := _raw.strip()) and not _line.startswith("#") and "=" in _line:
+                _k, _v = _line.split("=", 1)
+                os.environ.setdefault(_k.strip(), _v.strip().strip("\"'"))
 
 import gateway, hardware, inference, node
 
@@ -410,3 +420,227 @@ async def serve_control(gw: gateway.Gateway, sock_path: str | Path, ready: async
         logging.getLogger().removeHandler(handler)
         gw.pub, gw.on_message = orig_pub, orig_msg
         path.unlink(missing_ok=True)
+
+
+# ---- live MJPEG camera debug stream (dev-only; stdlib HTTP, zero Flask dep) --
+_CAM_HTML = b"""<!doctype html><meta charset=utf-8><title>Vault Cam Debug</title>
+<style>body{margin:0;background:#111;color:#eee;font:14px monospace;display:flex;flex-direction:column;align-items:center}
+header{padding:8px 12px;width:100%;box-sizing:border-box;background:#1b1b1b;display:flex;justify-content:space-between}
+img{max-width:100vw;max-height:calc(100vh - 40px);object-fit:contain}a{color:#7dd3fc}</style>
+<header><b>Vault Pi Camera Debug (YuNet + SFace + MiniFAS)</b>
+<span><a href=/frame.jpg>snapshot</a> &middot; <a href=/status.json>status.json</a></span></header>
+<img src=/stream alt="live stream">"""
+
+
+def _draw_label(img, text: str, x: int, y: int, bg: tuple[int, int, int]):
+    import cv2
+    font, scale, thick = cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1
+    (tw, th), base = cv2.getTextSize(text, font, scale, thick)
+    y = max(th + 6, min(img.shape[0] - base - 4, y))
+    x = max(2, min(img.shape[1] - tw - 8, x))
+    cv2.rectangle(img, (x, y - th - 4), (x + tw + 6, y + base + 2), bg, -1)
+    cv2.putText(img, text, (x + 3, y), font, scale, (255, 255, 255), thick, cv2.LINE_AA)
+
+
+def annotate_bgr(bgr, known: dict[int, list[list[float]]], *, fps: float = 0.0, rot: int = 0):
+    """Run YuNet + SFace + MiniFAS on a BGR frame and draw bounding boxes, landmarks, identity & liveness."""
+    import cv2, numpy as np
+    out = bgr.copy()
+    h, w = out.shape[:2]
+    dets: list[dict] = []
+    if inference.load_models():
+        inference._M.detector.setInputSize((w, h))
+        _, faces = inference._M.detector.detect(bgr)
+        for face in (sorted(faces, key=lambda f: f[2] * f[3], reverse=True) if faces is not None else []):
+            x, y, fw, fh = (int(v) for v in face[:4])
+            roi = bgr[max(0, y):min(h, y + fh), max(0, x):min(w, x + fw)]
+            if roi.size == 0:
+                continue
+            gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+            luma, sharp = round(float(gray.mean()), 1), round(float(cv2.Laplacian(gray, cv2.CV_64F).var()), 1)
+            hint = ("move closer" if (fw < 80 or fh < 80) else
+                    "too dark" if luma < inference.BRIGHT_MIN else
+                    "hold still" if sharp < inference.SHARP_MIN else None)
+
+            feat = inference._M.recognizer.feature(inference._M.recognizer.alignCrop(bgr, face)).flatten()
+            norm = float(np.linalg.norm(feat))
+            emb = (feat / norm if norm > 0 else feat).tolist()
+            uid, cos, match, _ = inference.decide(emb, set(known), known, inference.MATCH_THRESHOLD)
+
+            sz = max(1, int(max(fw, fh) * 1.5))
+            x0, y0 = int(x + fw / 2.0 - sz / 2.0), int(y + fh / 2.0 - sz / 2.0)
+            sub = bgr[max(0, y0):min(h, y0 + sz), max(0, x0):min(w, x0 + sz)]
+            crop = cv2.copyMakeBorder(
+                sub, max(0, -y0), max(0, (y0 + sz) - h), max(0, -x0), max(0, (x0 + sz) - w), cv2.BORDER_REFLECT_101,
+            )
+            live, band = None, "unavailable"
+            if inference._M.antispoof is not None:
+                interp = cv2.INTER_LANCZOS4 if 128 > crop.shape[0] else cv2.INTER_AREA
+                rgb = cv2.cvtColor(cv2.resize(crop, (128, 128), interpolation=interp), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+                logits = inference._M.antispoof.run(None, {inference._M.antispoof.get_inputs()[0].name: np.transpose(rgb, (2, 0, 1))[None, ...]})[0][0]
+                ex = np.exp(logits - np.max(logits))
+                live = round(float((ex / np.sum(ex))[0]), 4)
+                band = inference.liveness_band(live)
+
+            color = ((0, 180, 0) if (match and band == "pass" and not hint) else
+                     (0, 165, 255) if (hint or band == "uncertain") else (0, 0, 220))
+            cv2.rectangle(out, (max(0, x0), max(0, y0)), (min(w - 1, x0 + sz), min(h - 1, y0 + sz)), (200, 200, 0), 1)
+            cv2.rectangle(out, (x, y), (x + fw, y + fh), color, 2)
+            for i in range(5):
+                cv2.circle(out, (int(face[4 + 2 * i]), int(face[5 + 2 * i])), 2, (255, 255, 0), -1)
+
+            who = f"UID {uid}" if match else (f"NO MATCH (near {uid})" if uid is not None else "NO ENROLLED")
+            live_s = f"{live:.3f} ({band})" if live is not None else "off"
+            _draw_label(out, f"{who} cos={cos:.3f} | live={live_s}", x, y - 8, color)
+            _draw_label(out, f"box={fw}x{fh} luma={luma:.0f} sharp={sharp:.0f}" + (f" [{hint}]" if hint else ""), x, y + fh + 18, (40, 40, 40))
+            dets.append({"uid": uid, "match": match, "cos": cos, "live": live, "band": band,
+                         "hint": hint, "luma": luma, "sharp": sharp, "box": [x, y, fw, fh]})
+
+    hud = (f"FPS:{fps:4.1f}  {w}x{h} rot={rot}  enrolled={sorted(known)}  "
+           f"cos>={inference.MATCH_THRESHOLD} live>={inference.LIVE_PASS} luma>={inference.BRIGHT_MIN:.0f} sharp>={inference.SHARP_MIN:.0f}")
+    cv2.rectangle(out, (0, 0), (w, 26), (20, 20, 20), -1)
+    cv2.putText(out, hud, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (230, 230, 230), 1, cv2.LINE_AA)
+    return out, dets
+
+
+class StreamHub:
+    """Single-producer thread-safe MJPEG frame + JSON status buffer."""
+
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.jpeg, self.seq, self.status = b"", 0, {"fps": 0.0, "enrolled": [], "faces": []}
+
+    def publish(self, jpeg: bytes, status: dict):
+        with self.cv:
+            self.jpeg, self.status, self.seq = jpeg, status, self.seq + 1
+            self.cv.notify_all()
+
+
+def make_cam_server(hub: StreamHub, host: str = "0.0.0.0", port: int = 8080):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def do_GET(self):
+            if self.path in ("/", "/index.html"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(_CAM_HTML)
+            elif self.path == "/status.json":
+                body = json.dumps(hub.status).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == "/frame.jpg":
+                with hub.cv:
+                    jpg = hub.jpeg
+                self.send_response(200 if jpg else 503)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if jpg:
+                    self.wfile.write(jpg)
+            elif self.path == "/stream":
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                last = -1
+                try:
+                    while True:
+                        with hub.cv:
+                            hub.cv.wait_for(lambda: hub.seq != last, timeout=2.0)
+                            jpg, last = hub.jpeg, hub.seq
+                        if not jpg:
+                            continue
+                        self.wfile.write(
+                            f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpg)}\r\n\r\n".encode() + jpg + b"\r\n"
+                        )
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+            else:
+                self.send_error(404)
+
+    ThreadingHTTPServer.allow_reuse_address = True
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def serve_cam_debug(host: str = "0.0.0.0", port: int = 8080, width: int = 1280, height: int = 720, quality: int = 80):
+    """Run live Pi Camera debug MJPEG server (stop vault-gateway if a waiting parcel is actively holding the camera)."""
+    import cv2
+    from picamera2 import Picamera2
+    rot_codes = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
+    try:
+        cam = Picamera2()
+        # Picamera2's RGB888 yields BGR byte order in memory (matches OpenCV directly).
+        cam.configure(cam.create_preview_configuration(main={"size": (width, height), "format": "RGB888"}))
+        cam.start()
+        time.sleep(0.3)
+        try:
+            cam.set_controls({"AfMode": 2, "AfSpeed": 1})
+        except Exception:
+            pass
+    except Exception as err:
+        log.error("Camera unavailable (%s) — stop vault-gateway if busy: sudo systemctl stop vault-gateway", err)
+        raise SystemExit(1)
+
+    hub, stop = StreamHub(), threading.Event()
+
+    def capture_loop():
+        rot = hardware.CAMERA_ROTATE
+        known, known_mtime, t_prev, fps = inference.load_known(), 0.0, time.monotonic(), 0.0
+        try:
+            while not stop.is_set():
+                try:
+                    mt = inference.EMBEDDINGS_FILE.stat().st_mtime
+                    if mt != known_mtime:
+                        known, known_mtime = inference.load_known(), mt
+                except OSError:
+                    pass
+                bgr = cam.capture_array()
+                if code := rot_codes.get(rot):
+                    bgr = cv2.rotate(bgr, code)
+                now = time.monotonic()
+                fps = 0.8 * fps + 0.2 * (1.0 / max(1e-3, now - t_prev))
+                t_prev = now
+                annotated, dets = annotate_bgr(bgr, known, fps=fps, rot=rot)
+                ok, buf = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+                if ok:
+                    hub.publish(buf.tobytes(), {"fps": round(fps, 1), "enrolled": sorted(known), "faces": dets})
+        finally:
+            for fn in (cam.stop, cam.close):
+                try:
+                    fn()
+                except Exception:
+                    pass
+
+    t = threading.Thread(target=capture_loop, daemon=True, name="cam-debug")
+    t.start()
+    srv = make_cam_server(hub, host, port)
+    log.info("Debug camera stream at http://%s:%d/  (Ctrl+C to stop)", host, port)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        srv.server_close()
+        t.join(timeout=2.0)
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="Dev-only MJPEG debug stream for Vault Pi camera")
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--width", type=int, default=1280)
+    ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("--quality", type=int, default=80)
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
+    serve_cam_debug(args.host, args.port, args.width, args.height, args.quality)

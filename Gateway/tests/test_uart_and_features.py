@@ -431,4 +431,33 @@ def test_imu_ignores_asleep_zero_vector_instead_of_false_shake(tmp_path):
     assert imu.baseline == (0.0, 0.0, 1.0)
 
 
+def test_cam_debug_annotates_frame_and_serves_http(monkeypatch):
+    """Dev-only dev.py cam debug annotates BGR frames and serves /frame.jpg + /status.json without Flask."""
+    import json, threading, urllib.request
+    import cv2, numpy as np
+
+    monkeypatch.setattr(inference, "load_models", lambda: False)
+    img = np.zeros((120, 160, 3), dtype=np.uint8)
+    out, dets = dev.annotate_bgr(img, {4: [[1.0, 0.0]]}, fps=12.5, rot=90)
+    assert out.shape == img.shape and dets == [] and int(out[:26].sum()) > 0
+    ok, buf = cv2.imencode(".jpg", out)
+    assert ok
+
+    hub = dev.StreamHub()
+    hub.publish(buf.tobytes(), {"fps": 12.5, "enrolled": [4], "faces": []})
+    srv = dev.make_cam_server(hub, "127.0.0.1", 0)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/frame.jpg", timeout=2) as r:
+            assert r.status == 200 and r.read()[:2] == b"\xff\xd8"
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/status.json", timeout=2) as r:
+            assert json.loads(r.read())["enrolled"] == [4]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+
 
