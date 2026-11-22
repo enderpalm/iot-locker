@@ -1,0 +1,16 @@
+[project]
+name = "vault-liveness"
+version = "0.1.0"
+description = "Self-hosted cloud liveness service (protocol.md §2.5.2): wide + tight ONNX ensemble (CPU/GPU) with optional Ollama VLM"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "httpx>=0.28",
+    "numpy>=2.0",
+    "onnxruntime>=1.20",
+    "opencv-python-headless>=4.10,<5",
+    "uvicorn[standard]>=0.34",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]

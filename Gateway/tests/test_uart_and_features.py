@@ -375,3 +375,29 @@ def test_multiframe_passive_liveness_consensus_blocks_lucky_spoof_frame(tmp_path
     assert faces[1]["liveness"]["result"] == "pass" and faces[1]["liveness"]["score"] == 0.98
 
 
+def test_direct_gemini_liveness_parses_spoof_verdict(monkeypatch):
+    monkeypatch.setattr(inference, "LIVENESS_URL", "")
+    monkeypatch.setattr(inference, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(inference, "GEMINI_MODEL", "gemini-2.5-flash")
+
+    class FakeResp:
+        def raise_for_status(self): return self
+        def json(self):
+            return {"candidates": [{"content": {"parts": [
+                {"text": '{"live": false, "score": 0.08, "reason": "face shown on phone screen"}'}
+            ]}}]}
+
+    class FakeClient:
+        def __init__(self, **_): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def post(self, url, json=None, headers=None):
+            assert "gemini-2.5-flash:generateContent" in url and headers["x-goog-api-key"] == "test-key"
+            return FakeResp()
+
+    monkeypatch.setattr(inference.httpx, "AsyncClient", FakeClient)
+    res = asyncio.run(inference.check_liveness("b64crop", local_score=0.62, attempt_id="g1"))
+    assert res["result"] == "fail" and res["stage"] == "cloud" and res["score"] == 0.08
+    assert res["reason"] == "face shown on phone screen"
+
+

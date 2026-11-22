@@ -268,11 +268,11 @@ class Gateway:
         return final
 
     def health_status(self) -> dict:
-        local_ok = inference.antispoof_ready() or bool(inference.LIVENESS_URL)
+        local_ok = inference.antispoof_ready() or inference.cloud_enabled()
         return {"online": True, "fw": FW_VERSION,
                 "camera": "ok" if (self.camera_ok or bool(hardware.CAMERA)) else "down",
                 "liveness_service": "ok" if local_ok else "down",
-                "liveness_cloud": "ok" if inference.LIVENESS_URL else "off", "model": inference.MODEL_TAG}
+                "liveness_cloud": "ok" if inference.cloud_enabled() else "off", "model": inference.MODEL_TAG}
 
     async def run(self):
         tls = ssl.create_default_context(cafile=MQTT_CAFILE) if MQTT_TLS else None

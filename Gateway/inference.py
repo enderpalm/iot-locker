@@ -6,7 +6,9 @@ import httpx
 
 e = os.environ.get
 LIVENESS_URL, LIVENESS_TOKEN = e("LIVENESS_URL", ""), e("LIVENESS_TOKEN", "")
-LIVENESS_TIMEOUT_S = float(e("LIVENESS_TIMEOUT_S", "3.0"))
+GEMINI_API_KEY, GEMINI_MODEL = e("GEMINI_API_KEY", ""), e("GEMINI_MODEL", "gemini-2.5-flash")
+CLOUD_LIVE_THRESHOLD = float(e("CLOUD_LIVE_THRESHOLD", "0.5"))
+LIVENESS_TIMEOUT_S = float(e("LIVENESS_TIMEOUT_S", "5.0"))
 LIVE_PASS, LIVE_FAIL, SPOOF_REAL = float(e("LIVE_PASS", "0.8")), float(e("LIVE_FAIL", "0.3")), float(e("SPOOF_REAL", "0.5"))
 LIVE_FRAMES = max(1, int(e("LIVE_FRAMES", "3")))
 MATCH_THRESHOLD = float(e("MATCH_THRESHOLD", "0.363"))
@@ -142,21 +144,60 @@ def embed(image_b64: str) -> list[float] | None:
     return analyze(image_b64)[0]
 
 
+GEMINI_PROMPT = (
+    "Face anti-spoofing check for a smart parcel locker. Is this a REAL LIVE person physically in front of the camera, "
+    "or a SPOOF (phone/tablet/laptop screen — bezels, fingers holding a device, glare, pixel grid, flat perspective — "
+    'printed paper photo, or mask)? Reply JSON only: {"live": true|false, "score": 0.0..1.0, "reason": "5-word reason"}.'
+)
+
+
+def cloud_enabled() -> bool:
+    return bool(LIVENESS_URL or GEMINI_API_KEY)
+
+
 async def cloud_liveness(crop_b64: str, attempt_id: str | None = None, local_score: float | None = None) -> dict:
-    """POST LIVENESS_URL with the 256x256 face crop only (protocol.md §2.5.2)."""
-    if not LIVENESS_URL:
-        return {"result": "unavailable"}
-    t, headers = time.monotonic(), ({"Authorization": f"Bearer {LIVENESS_TOKEN}"} if LIVENESS_TOKEN else {})
-    body = {k: v for k, v in (("image", crop_b64), ("attempt_id", attempt_id), ("local_score", local_score)) if v is not None}
-    try:
-        async with httpx.AsyncClient(timeout=LIVENESS_TIMEOUT_S) as h:
-            r = (await h.post(LIVENESS_URL, json=body, headers=headers)).raise_for_status().json()
-    except (httpx.HTTPError, ValueError):
-        return {"result": "unavailable"}
-    if "live" not in r and "score" not in r:
-        return {"result": "unavailable"}
-    return {"result": "pass" if r.get("live") else "fail", "stage": "cloud", "score": r.get("score"),
-            "local_score": local_score, "latency_ms": int((time.monotonic() - t) * 1000)}
+    """POST LIVENESS_URL (protocol.md §2.5.2), or call Gemini directly when GEMINI_API_KEY is set for testing.
+    ponytail: direct Gemini from Pi is for testing only; keep API keys on Proxmox/Backend in production."""
+    t = time.monotonic()
+    if LIVENESS_URL:
+        headers = {"Authorization": f"Bearer {LIVENESS_TOKEN}"} if LIVENESS_TOKEN else {}
+        body = {k: v for k, v in (("image", crop_b64), ("attempt_id", attempt_id), ("local_score", local_score)) if v is not None}
+        try:
+            async with httpx.AsyncClient(timeout=LIVENESS_TIMEOUT_S) as h:
+                r = (await h.post(LIVENESS_URL, json=body, headers=headers)).raise_for_status().json()
+        except (httpx.HTTPError, ValueError):
+            return {"result": "unavailable"}
+        if "live" not in r and "score" not in r:
+            return {"result": "unavailable"}
+        out = {"result": "pass" if r.get("live") else "fail", "stage": "cloud", "score": r.get("score"),
+               "local_score": local_score, "latency_ms": int((time.monotonic() - t) * 1000)}
+        if r.get("reason"):
+            out["reason"] = str(r["reason"])[:80]
+        return out
+    if GEMINI_API_KEY:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+        payload = {
+            "contents": [{"parts": [
+                {"inline_data": {"mime_type": "image/jpeg", "data": crop_b64}},
+                {"text": GEMINI_PROMPT},
+            ]}],
+            "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json",
+                                 "thinkingConfig": {"thinkingBudget": 0}},
+        }
+        try:
+            async with httpx.AsyncClient(timeout=LIVENESS_TIMEOUT_S) as h:
+                r = (await h.post(url, json=payload, headers={"x-goog-api-key": GEMINI_API_KEY})).raise_for_status().json()
+            parsed = json.loads(r["candidates"][0]["content"]["parts"][0]["text"])
+            score = round(max(0.0, min(1.0, float(parsed.get("score", 1.0 if parsed.get("live") else 0.0)))), 4)
+            live = bool(parsed.get("live")) and score >= CLOUD_LIVE_THRESHOLD
+            reason = str(parsed.get("reason", ""))[:80]
+        except Exception as err:
+            log.warning("direct gemini liveness failed: %s", err)
+            return {"result": "unavailable"}
+        log.info("gemini liveness (%s): live=%s score=%.4f reason=%r", GEMINI_MODEL, live, score, reason)
+        return {"result": "pass" if live else "fail", "stage": "cloud", "score": score,
+                "local_score": local_score, "reason": reason, "latency_ms": int((time.monotonic() - t) * 1000)}
+    return {"result": "unavailable"}
 
 
 async def check_liveness(frame_b64: str, *, local_score: float | None = None, attempt_id: str | None = None) -> dict:
@@ -169,7 +210,7 @@ async def check_liveness(frame_b64: str, *, local_score: float | None = None, at
             local_score = None
     if local_score is not None:
         band = liveness_band(local_score)
-        if band in ("pass", "fail") or (band == "uncertain" and not LIVENESS_URL):
+        if band in ("pass", "fail") or (band == "uncertain" and not cloud_enabled()):
             res = "fail" if band == "uncertain" else band
             s = round(local_score, 4)
             return {"result": res, "stage": "local", "score": s, "local_score": s,
