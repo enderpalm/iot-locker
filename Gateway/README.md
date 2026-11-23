@@ -6,28 +6,29 @@ This program runs on the Raspberry Pi at the locker. Read the root [`../CLAUDE.m
 
 - **One outbound MQTT connection** (TLS, port 8883, client ID and user `gateway`, persistent session `clean_session=False`). Nothing ever connects in to the Pi.
 - **Waiting parcels** (`locker/gateway/waiting`, retained): keeps the list of `user_id`s who currently have a parcel stored. An empty list lets the camera sleep.
-- **Face pickup** (`gateway.py`): detects faces (YuNet), checks image quality (face size, brightness, Laplacian sharpness), extracts a 128-d unit vector (SFace), and compares it **only** against waiting owners. On a match (`score >= MATCH_THRESHOLD`), it runs **two-stage passive liveness** (`../protocol.md` §2.6):
-  1. Local MiniFAS ONNX on the Pi (`P(real) >= LIVE_PASS` passes immediately; `< LIVE_FAIL` fails immediately).
-  2. If the score falls in the uncertain band (`LIVE_FAIL`..`LIVE_PASS`), it sends **only the 256×256 face crop** over HTTPS to `LIVENESS_URL` (`POST /api/gateway/liveness`).
-  3. Publishes the attempt on `locker/gateway/face`. The backend's bridge decides whether to unlock.
+- **Face pickup** (`gateway.py`, `inference.py`): detects faces (YuNet ≥ `0.65`), checks image quality (box ≥ 80 px, `BRIGHT_MIN`, `SHARP_MIN`) and IMX708 autofocus distance (`LensPosition <= MAX_LENS_DIOPTERS` to reject close-up full-frame phone screens), extracts a 128-d unit vector (SFace), and compares it **only** against waiting owners. On a match (`score >= MATCH_THRESHOLD`), it runs **two-stage passive liveness** (`../protocol.md` §2.6):
+  1. **Local 2-scale MiniFAS ensemble** on the Pi (`min(best_model.onnx 1.5× tight, minifasnet_v2.onnx 2.7× wide)`) across `LIVE_FRAMES` (default `3`) consecutive frames, taking `min(frame_scores)`. `>= LIVE_PASS` passes immediately; `< LIVE_FAIL` fails immediately.
+  2. If the score falls in the uncertain band (`LIVE_FAIL`..`LIVE_PASS`), it sends **only the 256×256 2.5× face crop** over HTTPS to `LIVENESS_URL` (`POST /api/gateway/liveness`, served by `../Liveness/`).
+  3. Publishes the attempt on `locker/gateway/face`. The backend's bridge decides whether to unlock. After `MAX_ATTEMPTS` (3) failed attempts, pauses for `PAUSE_S` (10 s) with a live disappearing-lock countdown on the LED matrix.
 - **Phone enrollment** (`enroll/cmd` `fetch`): downloads the user's photos once from the API's one-time 2-minute link (`../protocol.md` §2.5.1), embeds them in memory, discards the photos, and writes only the embeddings to `embeddings.json` (mode `0600`, tagged with `MODEL_TAG`). Answers on `locker/gateway/enroll/progress`.
 - **Pi-camera enrollment** (`enroll/cmd` `capture`): captures up to `frames` shots with the Pi camera, checking face quality and local liveness on each shot, sending `capturing` step/hint updates and then `done` or `failed`.
 - **Face delete** (`enroll/cmd` `delete`): removes that user's embeddings. Because the MQTT session is persistent, deletes sent while the Pi is offline arrive on reconnect, and an in-flight `fetch` or `capture` is always cancelled by a later `delete` (`deleted_at`).
-- **ESP32 UART sensor node relay & MPU6050 IMU** (`node.py`): the ESP32 (servos, reed switches, load cells, slot LEDs) never touches the network. It talks **UART** (115200 8N1, COBS + CRC-16 binary frames, `../protocol.md` §3) to the Pi. The Pi combines the ESP32's state with its own **MPU6050 IMU** (`tilt_deg`, `shake`, `imu_calibrate` baseline in `imu_baseline.json`, with door-slam vibration suppression) to publish `locker/node/ack`, `door`, `telemetry`, `status` and `locker/alert/*`, and forwards `locker/node/cmd` (`unlock`, `lock`, `tare`, `imu_calibrate`). Unlock commands older than 5 s (`CMD_MAX_AGE_S`) are dropped so nothing replayed after a reconnect can open a door.
-- **Locker-side sensors & display** (`hardware.py`): PIR presence sensor (`locker/gateway/presence`), BH1750 I2C light sensor (`locker/gateway/light`), after-hours dark motion detection (`locker/alert/after_hours_motion`), MAX7219 8×8 SPI LED matrix (`MatrixDisplay`: shows `face`, `slot_1`, `slot_2`, `check`, `cross`, `clear`), and camera wake/sleep control.
+- **ESP32 UART sensor node relay & MPU6050 IMU** (`node.py`, `hardware.py`): the ESP32 (servos, reed switches, load cells, slot LEDs) never touches the network. It talks **UART** (115200 8N1, COBS + CRC-16 binary frames, `../protocol.md` §3) to the Pi. The Pi combines the ESP32's state with its own **MPU6050 IMU** (accel-only mode with auto-re-wake on brownout, `tilt_deg`, baseline-relative `shake`, `imu_calibrate` baseline in `imu_baseline.json`, independent tilt/shake tamper edges, and door-slam vibration suppression) to publish `locker/node/ack`, `door`, `telemetry`, `status` and `locker/alert/*`, and forwards `locker/node/cmd` (`unlock`, `lock`, `tare`, `imu_calibrate`). Unlock commands older than 5 s (`CMD_MAX_AGE_S`) are dropped so nothing replayed after a reconnect can open a door.
+- **Locker-side sensors, fill light & LED matrix** (`hardware.py`, `matrix_frames.json`): PIR presence sensor (`locker/gateway/presence`), BH1750 I2C light sensor (`locker/gateway/light`), after-hours dark motion detection (`locker/alert/after_hours_motion`), optional dark fill-light relay (`LIGHT_LED_PIN`, switched ON when the camera wakes in the dark and latched until sleep while pausing ambient lux reads), and an animated MAX7219 8×8 SPI LED matrix (compact 64-bit hex frames for `idle`, `motion`, `empty`, `looking`, `checking`, `enroll`, `slot_1`/`slot_2` unlock, `locked_1`/`locked_2` slam-shut, `denied`, `nomatch`, `offline`, and live disappearing-lock → `3..2..1` lockout countdown).
 
 ## 2. Files and house rules
 
 ### Files
 - `gateway.py`: single owner of all MQTT topics (`locker/gateway/*`, `locker/node/*`, `locker/alert/*`), enrollment/pickup orchestration, `Node` + `sense_loop` loops, and systemd watchdog (`sd_notify`).
-- `inference.py`: pure face AI & atomic `embeddings.json` — YuNet detection, SFace recognition, MiniFAS + cloud liveness (zero MQTT).
+- `inference.py`: pure face AI & atomic `embeddings.json` — YuNet detection, SFace recognition, 2-scale MiniFAS + cloud liveness (zero MQTT).
 - `node.py`: pure ESP32 UART COBS (`cobs` library) + CRC-16 (`binascii.crc_hqx`) codec, `SerialLink`, and door/alert rules (zero MQTT).
-- `hardware.py`: pure RPi-attached peripheral drivers — PIR, BH1750 light sensor, MPU6050 IMU (`ImuSensor`, `open_imu()`), MAX7219 8×8 SPI LED matrix, and Pi Camera (`picamera2`) (zero MQTT).
-- `dev.py`: dev/simulation helpers kept out of production core (`FakeNode`, `VirtualEsp32` over `pty`, and the local Unix-socket `serve_control()` bridge for `scripts/tui.py`).
+- `hardware.py`: pure RPi-attached peripheral drivers — PIR, BH1750 light sensor, fill-light relay, MPU6050 IMU (`ImuSensor`, `open_imu()`), animated MAX7219 8×8 SPI LED matrix, and Pi Camera (`picamera2` + IMX708 PDAF `LensPosition`) (zero MQTT).
+- `matrix_frames.json`: compact 64-bit hex 8×8 LED matrix animation frames (15 states, 504 frames, ~12 KB).
+- `dev.py`: dev/simulation helpers kept out of production core (`FakeNode`, `VirtualEsp32` over `pty`, Unix-socket `serve_control()` bridge for `scripts/tui.py`, and stdlib MJPEG camera debug stream via `DEV_CAM_PORT` or `python dev.py --port 8080`).
 - `scripts/tui.py`: thin Textual SSH frontend attaching to `vault-gateway.service` over `/tmp/vault-gateway.sock`.
-- `scripts/download_models.py`: downloads the YuNet, SFace and MiniFAS ONNX models into `models/` (gitignored).
+- `scripts/download_models.py`: downloads YuNet, SFace, `best_model.onnx` (1.5×), and `minifasnet_v2.onnx` (2.7×) into `models/` (gitignored).
 - `setup.sh`: idempotent Pi installer (apt packages, I2C/SPI/UART enable, uv venv with `--system-site-packages`, `vault-gateway.service` with systemd watchdog, and `vault-gateway-update.timer`).
-- `deploy-pull.sh`: pull-based atomic OTA updater with `pytest` verification and automatic rollback.
+- `deploy-pull.sh`: slim sparse-checkout OTA updater & tag switcher (`--list`, `--prev`, `--next`, `--branch`, `--unpin`) with automatic rollback.
 - `tools.sh`: `gw_watch` and `as_gateway` MQTT CLI helpers.
 
 ### Rules
@@ -41,13 +42,13 @@ This program runs on the Raspberry Pi at the locker. Read the root [`../CLAUDE.m
 Run from this folder (`Gateway/`):
 
 ```sh
-uv run pytest                              # run all 35 unit tests (no hardware or models required)
-uv run python scripts/download_models.py   # download YuNet, SFace and MiniFAS ONNX models into models/
+uv run --extra face pytest -q              # run all 47 unit tests (no hardware or models required)
+uv run python scripts/download_models.py   # download YuNet, SFace, best_model.onnx & minifasnet_v2.onnx
 cp .env.example .env                       # fill in MQTT_HOST and MQTT_PASSWORD
 uv run --env-file .env python gateway.py   # run locally
 ```
 
-To test the full MQTT, UART and enrollment plumbing without a camera, ESP32 or ONNX models, set `FAKE_EMBED=1` and `NODE_SERIAL_PORT=fake` in `.env`.
+To simulate the ESP32 over a real COBS + CRC-16 UART `pty` pair (controllable from `scripts/tui.py`), set `NODE_SERIAL_PORT=sim` in `.env` (or `fake` for an in-memory stub). To view live YuNet/SFace/MiniFAS + focus-distance overlays in a browser while `vault-gateway` is running, set `DEV_CAM_PORT=8080` in `.env` and open `http://<pi-ip>:8080/`.
 
 Against the local backend Docker stack: run in a container on the `backend_default` network with `MQTT_HOST=mosquitto`, `MQTT_CAFILE` set to the broker cert, and `UV_PROJECT_ENVIRONMENT=/tmp/venv`.
 
@@ -93,8 +94,8 @@ sudo systemctl start vault-gateway
 ```
 
 **Automatic pull-based OTA updates (`deploy-pull.sh`):**
-- Enable the timer once with `sudo systemctl enable --now vault-gateway-update.timer` (or run `bash deploy-pull.sh` manually over Tailscale SSH).
-- Every 5 minutes, `deploy-pull.sh` fetches `origin`. When you push a new tag matching `gateway-v*` (or push to `Gateway` when `GATEWAY_TRACK_BRANCH=1`), the Pi checks it out, runs `uv sync` and `uv run pytest -q`, and restarts `vault-gateway`. If the tests fail or the service doesn't come up healthy, it automatically rolls back to the previous commit.
+- Enable the timer once with `sudo systemctl enable --now vault-gateway-update.timer` (or run `bash deploy-pull.sh gateway-v0.5.13` / `--list` / `--prev` / `--next` / `--unpin` manually over Tailscale SSH).
+- Every 5 minutes, `deploy-pull.sh` checks remote `gateway-v*` tags (and only pulls runtime files via sparse-checkout — never touching `.env`, `embeddings.json`, or `models/`), runs `uv sync --no-dev`, smoke-checks imports, and restarts `vault-gateway`. If checks fail or the service doesn't come up healthy, it automatically rolls back.
 
 ## 5. Settings (`.env`)
 
@@ -107,21 +108,25 @@ Edit with `nano .env`, then `sudo systemctl restart vault-gateway`. Pins are BCM
 | `MQTT_CAFILE` | unset | Only for a self-signed broker certificate |
 | `MQTT_CERTFILE`, `MQTT_KEYFILE` | unset | Optional mutual TLS (mTLS) client certificate and private key |
 | `MATCH_THRESHOLD` | `0.363` | Minimum SFace cosine similarity that counts as a face match |
-| `LIVE_PASS`, `LIVE_FAIL` | `0.8`, `0.3` | Local MiniFAS P(real) pass threshold and fail threshold (`../protocol.md` §2.6) |
+| `MAX_ATTEMPTS`, `PAUSE_S` | `3`, `10` | Failed face attempts before lockout and lockout duration (s) |
+| `LIVE_PASS`, `LIVE_FAIL`, `LIVE_FRAMES` | `0.8` (`0.95` w/ cloud), `0.3`, `3` | Local 2-scale MiniFAS P(real) pass/fail band and multi-frame consensus count (`../protocol.md` §2.6) |
 | `SPOOF_REAL` | `0.5` | Minimum local P(real) required during Pi-camera enrollment (`capture`) |
-| `LIVENESS_URL`, `LIVENESS_TOKEN` | empty | Cloud fallback endpoint (`POST /api/gateway/liveness`) and bearer token for uncertain local scores (`0.3`..`0.8`). If empty, uncertain scores count as `fail`. |
-| `LIVENESS_TIMEOUT_S` | `3` | Timeout in seconds for the cloud liveness call |
+| `LIVENESS_URL`, `LIVENESS_TOKEN` | empty | Cloud fallback endpoint (`POST /api/gateway/liveness`) and bearer token for uncertain local scores. If empty, uncertain scores count as `fail`. |
+| `LIVENESS_TIMEOUT_S` | `5` | Timeout in seconds for the cloud liveness call |
 | `MODELS_DIR`, `MODEL_TAG` | `models`, `yunet-2023mar+sface-2021dec+minifas-1` | Folder for ONNX models and version tag stored in `embeddings.json` |
 | `PIR_PIN`, `PIR_HOLD_S` | empty, `5` | PIR digital input (BCM GPIO, active high) and seconds a person stays "present" after it goes low |
 | `LIGHT_I2C_ADDR`, `LIGHT_EVERY_S` | empty, `5` | BH1750 address on I2C bus 1 (`0x23`, or `0x5C` with ADDR high) and publish interval (s) |
-| `LUX_DARK` | `50` | Below this lux the office counts as closed, enabling `after_hours_motion` and dark tamper context |
+| `LUX_DARK` | `50` | Below this lux the office counts as closed, enabling `after_hours_motion`, fill-light relay, and dark tamper context |
+| `LIGHT_LED_PIN`, `LIGHT_LED_ACTIVE_HIGH` | empty, `0` | Optional camera fill-light relay/LED BCM GPIO pin (`0` = active-low opto relay, `1` = active-high) |
 | `MOTION_CONFIRM_S`, `MOTION_WINDOW_S`, `MOTION_ALERT_COOLDOWN_S` | `3`, `10`, `300` | PIR active seconds within window in the dark to trigger `after_hours_motion`, and cooldown (s) |
 | `CAMERA`, `CAMERA_ROTATE` | empty, `0` | Any non-empty value enables Pi Camera (`picamera2`); `CAMERA_ROTATE` = `0`/`90`/`180`/`270` clockwise |
-| `MATRIX_SPI`, `MATRIX_BRIGHTNESS` | empty, `3` | MAX7219 8×8 LED matrix SPI bus:device (`0:0` for SPI0 CE0) and brightness (`0`–`15`) |
-| `NODE_SERIAL_PORT`, `NODE_BAUD` | empty, `115200` | ESP32 UART device (`/dev/ttyUSB0`, `/dev/ttyAMA0`, or `fake`) and baud rate |
+| `BRIGHT_MIN`, `SHARP_MIN`, `MAX_LENS_DIOPTERS` | `30`, `25`, `4.0` | Face ROI brightness/sharpness floors and IMX708 focus-distance guard (`>4.0 D` ≈ <25 cm rejects close-up phones; `0` = off) |
+| `MATRIX_SPI`, `MATRIX_BRIGHTNESS`, `MATRIX_ROTATE`, `MATRIX_FLIP` | empty, `3`, `0`, `0` | MAX7219 8×8 LED matrix SPI `bus:dev` (`0:0`), brightness (`0`–`15`), 90° CW rotation steps (`0`–`3`), and horizontal mirror (`0`/`1`) |
+| `NODE_SERIAL_PORT`, `NODE_BAUD` | empty, `115200` | ESP32 UART device (`/dev/ttyUSB0`, `/dev/ttyAMA0`, `sim`, or `fake`) and baud rate |
 | `IMU_I2C_ADDR` | empty | MPU6050 address on I2C bus 1 (`0x68`, or `0x69` with AD0 high) |
-| `TILT_ALERT_DEG`, `SHAKE_G` | `20`, `0.5` | Tilt angle (°) from calibrated baseline and acceleration spike (g from 1 g) that raise `tamper` |
+| `TILT_ALERT_DEG`, `SHAKE_G` | `20`, `0.5` | Tilt angle (°) from calibrated baseline and acceleration spike (g from resting baseline `‖g‖`) that raise `tamper` |
 | `TAMPER_COOLDOWN_S`, `DOOR_SLAM_GRACE_S` | `60`, `3` | Minimum seconds between `tamper` alerts, and grace window after legitimate door activity where shake alerts are suppressed |
+| `DEV_CAM_PORT` | empty | Optional dev-only live MJPEG debug stream port (e.g. `8080`) sharing the gateway camera via `dev.py` |
 
 ### Hardware sanity checks on the Pi
 
@@ -166,3 +171,5 @@ Ask the VM person to run `watch_all` (`Backend/mqtt.md` §5), then test each top
 | Every unlock ends in `node_unavailable` and Pi logs `dropped stale node/cmd` | The Pi's clock is out of sync (`CMD_MAX_AGE_S` is 5 s). Run `timedatectl` and ensure NTP is active. |
 | `PermissionError` opening `/dev/ttyUSB0` or `/dev/ttyAMA0` | Ensure your user is in the `dialout` group (`sudo usermod -aG dialout $USER`) and serial login console is disabled (`sudo raspi-config nonint do_serial_cons 1`). |
 | `hardware tick failed` in the log | A hardware setting is non-empty in `.env` but the device isn't wired. Check `i2cdetect -y 1`, `rpicam-hello --list-cameras`, or leave the setting empty to disable that part. |
+| MPU6050 logs `reset to sleep (0x6B=0x40)` or `Errno 121` | Check the 4 GY-521 jumper wires and feed `VCC` from **5 V** (the onboard 3.3 V LDO drops out if fed from 3.3 V). Gateway wakes it in low-power accel-only mode and auto-recovers. |
+| 5 V relay board triggers ON but won't turn OFF on 3.3 V Pi GPIO | Remove the `JD-VCC / VCC` jumper on the relay board, power `JD-VCC` from **5 V** and `VCC` from **3.3 V** (or move the `H/L` jumper to `H` and set `LIGHT_LED_ACTIVE_HIGH=1`). |
