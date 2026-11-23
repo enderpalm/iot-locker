@@ -472,5 +472,43 @@ def test_cam_debug_annotates_frame_and_serves_http(monkeypatch):
         srv.server_close()
 
 
+def test_local_two_scale_antispoof_ensemble_and_focus_guard(tmp_path, monkeypatch):
+    """Wide 2.7x model vetoes a tight-only false accept via min(); focus_too_close rejects close-up phone screens."""
+    import numpy as np
+
+    class FakeInput:
+        name = "in"
+
+    class FakeSess:
+        def __init__(self, logits):
+            self._logits = np.array([logits], dtype=np.float32)
+        def get_inputs(self): return [FakeInput()]
+        def run(self, *_): return [self._logits]
+
+    # tight (class 0 = real) scores ~0.95, wide (class 1 = real) scores ~0.05 -> min() = ~0.05!
+    monkeypatch.setattr(inference._M, "antispoof", FakeSess([3.0, 0.0]))
+    monkeypatch.setattr(inference._M, "antispoof_wide", FakeSess([3.0, 0.0]))
+    score, parts = inference.score_local_liveness(np.zeros((200, 200, 3), dtype=np.uint8), 50, 50, 100, 100)
+    assert parts["tight"] > 0.9 and parts["wide"] < 0.1 and score == parts["wide"]
+
+    # IMX708 focus guard rejects close-up frame before publishing face attempt
+    monkeypatch.setattr(inference, "EMBEDDINGS_FILE", tmp_path / "emb.json")
+    monkeypatch.setattr(inference, "analyze", lambda f: ([1.0, 0.0], 0.99, f, None))
+    monkeypatch.setattr(hardware, "LAST_LENS_DIOPTERS", 7.5)
+    sent = []
+
+    async def go():
+        gw = gateway.Gateway()
+        gw.waiting, gw.known, gw.client = {4}, {4: [[1.0, 0.0]]}, object()
+        async def pub(t, p, **_): sent.append((t, p))
+        gw.pub = pub
+        await gw.attempt("f1")
+        return gw
+
+    gw = asyncio.run(go())
+    assert sent == [] and "move back" in gw.last_ai["status"]
+
+
+
 
 

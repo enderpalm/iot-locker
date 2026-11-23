@@ -10,6 +10,8 @@ MODELS = {
         "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx",
     "best_model.onnx":
         "https://github.com/facenox/face-antispoof-onnx/releases/download/v1.0.0/best_model.onnx",
+    "minifasnet_v2.onnx":
+        "https://huggingface.co/garciafido/minifasnet-v2-anti-spoofing-onnx/resolve/main/minifasnet_v2.onnx",
 }
 
 

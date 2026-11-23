@@ -239,6 +239,11 @@ class Gateway:
         if emb is None:
             self.last_ai = {"status": f"rejected ({hint})", "latency_ms": int((time.monotonic() - t0) * 1000)}
             return
+        if hardware.focus_too_close(hardware.LAST_LENS_DIOPTERS):
+            d = hardware.LAST_LENS_DIOPTERS
+            log.info("face rejected: move back (focus=%.2fD ~%.0fcm > %.1fD)", d, 100.0 / max(d, 0.01), hardware.MAX_LENS_DIOPTERS)
+            self.last_ai = {"status": f"rejected (move back: {d:.1f}D)", "latency_ms": int((time.monotonic() - t0) * 1000)}
+            return
         self.attempt_no += 1
         attempt_id = str(uuid.uuid4())
         best, score, match, compared = inference.decide(emb, self.waiting, self.known, inference.MATCH_THRESHOLD)

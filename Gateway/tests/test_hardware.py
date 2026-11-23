@@ -2,7 +2,7 @@ import math
 
 from hardware import (
     MOTION_ALERT_COOLDOWN_S, MOTION_CONFIRM_S, MOTION_WINDOW_S, TICK_S,
-    camera_should_wake, fill_light_should_be_on, motion_alert_due,
+    camera_should_wake, fill_light_should_be_on, focus_too_close, motion_alert_due,
 )
 
 
@@ -57,4 +57,13 @@ def test_fill_light_wakes_in_dark_and_latches_without_strobe():
     assert fill_light_should_be_on(awake=True, lux=DARK, was_on=False)          # dark + camera awake -> ON
     assert fill_light_should_be_on(awake=True, lux=BRIGHT, was_on=True)         # latched ON even if lux rises
     assert not fill_light_should_be_on(awake=False, lux=DARK, was_on=True)      # turns OFF when camera sleeps
+
+
+def test_focus_too_close_blocks_closeup_phone_replay():
+    assert not focus_too_close(None, max_diopters=4.0)      # fixed-focus camera / unknown metadata
+    assert not focus_too_close(2.0, max_diopters=4.0)       # real person at 50 cm
+    assert not focus_too_close(4.0, max_diopters=4.0)       # boundary 25 cm
+    assert focus_too_close(6.5, max_diopters=4.0)           # phone crammed at ~15 cm
+    assert not focus_too_close(8.0, max_diopters=0.0)       # disabled when 0
+
 

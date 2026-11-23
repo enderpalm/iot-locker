@@ -437,12 +437,18 @@ async def serve_control(gw: gateway.Gateway, sock_path: str | Path, ready: async
                             now = time.monotonic()
                             fps = 0.7 * fps + 0.3 * (1.0 / max(1e-3, now - t_prev))
                             t_prev = now
+                            lens_d = hardware.LAST_LENS_DIOPTERS
                             annotated, dets = await asyncio.to_thread(
-                                annotate_bgr, bgr, gw.known, fps=fps, rot=hardware.CAMERA_ROTATE
+                                annotate_bgr, bgr, gw.known, fps=fps, rot=hardware.CAMERA_ROTATE, lens_d=lens_d
                             )
                             ok, buf = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
                             if ok:
-                                hub.publish(buf.tobytes(), {"fps": round(fps, 1), "enrolled": sorted(gw.known), "faces": dets})
+                                hub.publish(buf.tobytes(), {
+                                    "fps": round(fps, 1), "enrolled": sorted(gw.known),
+                                    "lens_diopters": lens_d,
+                                    "focus_cm": round(100.0 / lens_d, 1) if lens_d and lens_d > 0.05 else None,
+                                    "faces": dets,
+                                })
                     await asyncio.sleep(0.02)
             finally:
                 gw.cam_keep_open = False
@@ -485,12 +491,14 @@ def _draw_label(img, text: str, x: int, y: int, bg: tuple[int, int, int]):
     cv2.putText(img, text, (x + 3, y), font, scale, (255, 255, 255), thick, cv2.LINE_AA)
 
 
-def annotate_bgr(bgr, known: dict[int, list[list[float]]], *, fps: float = 0.0, rot: int = 0):
-    """Run YuNet + SFace + MiniFAS on a BGR frame and draw bounding boxes, landmarks, identity & liveness."""
+def annotate_bgr(bgr, known: dict[int, list[list[float]]], *,
+                 fps: float = 0.0, rot: int = 0, lens_d: float | None = None):
+    """Run YuNet + SFace + 2-scale MiniFAS on a BGR frame and draw boxes, landmarks, identity, liveness & focus."""
     import cv2, numpy as np
     out = bgr.copy()
     h, w = out.shape[:2]
     dets: list[dict] = []
+    too_close = hardware.focus_too_close(lens_d)
     if inference.load_models():
         inference._M.detector.setInputSize((w, h))
         _, faces = inference._M.detector.detect(bgr)
@@ -501,7 +509,8 @@ def annotate_bgr(bgr, known: dict[int, list[list[float]]], *, fps: float = 0.0, 
                 continue
             gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
             luma, sharp = round(float(gray.mean()), 1), round(float(cv2.Laplacian(gray, cv2.CV_64F).var()), 1)
-            hint = ("move closer" if (fw < 80 or fh < 80) else
+            hint = ("move back" if too_close else
+                    "move closer" if (fw < 80 or fh < 80) else
                     "too dark" if luma < inference.BRIGHT_MIN else
                     "hold still" if sharp < inference.SHARP_MIN else None)
 
@@ -510,21 +519,11 @@ def annotate_bgr(bgr, known: dict[int, list[list[float]]], *, fps: float = 0.0, 
             emb = (feat / norm if norm > 0 else feat).tolist()
             uid, cos, match, _ = inference.decide(emb, set(known), known, inference.MATCH_THRESHOLD)
 
+            live, parts = inference.score_local_liveness(bgr, x, y, fw, fh)
+            band = inference.liveness_band(live) if live is not None else "unavailable"
+
             sz = max(1, int(max(fw, fh) * 1.5))
             x0, y0 = int(x + fw / 2.0 - sz / 2.0), int(y + fh / 2.0 - sz / 2.0)
-            sub = bgr[max(0, y0):min(h, y0 + sz), max(0, x0):min(w, x0 + sz)]
-            crop = cv2.copyMakeBorder(
-                sub, max(0, -y0), max(0, (y0 + sz) - h), max(0, -x0), max(0, (x0 + sz) - w), cv2.BORDER_REFLECT_101,
-            )
-            live, band = None, "unavailable"
-            if inference._M.antispoof is not None:
-                interp = cv2.INTER_LANCZOS4 if 128 > crop.shape[0] else cv2.INTER_AREA
-                rgb = cv2.cvtColor(cv2.resize(crop, (128, 128), interpolation=interp), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-                logits = inference._M.antispoof.run(None, {inference._M.antispoof.get_inputs()[0].name: np.transpose(rgb, (2, 0, 1))[None, ...]})[0][0]
-                ex = np.exp(logits - np.max(logits))
-                live = round(float((ex / np.sum(ex))[0]), 4)
-                band = inference.liveness_band(live)
-
             color = ((0, 180, 0) if (match and band == "pass" and not hint) else
                      (0, 165, 255) if (hint or band == "uncertain") else (0, 0, 220))
             cv2.rectangle(out, (max(0, x0), max(0, y0)), (min(w - 1, x0 + sz), min(h - 1, y0 + sz)), (200, 200, 0), 1)
@@ -533,16 +532,20 @@ def annotate_bgr(bgr, known: dict[int, list[list[float]]], *, fps: float = 0.0, 
                 cv2.circle(out, (int(face[4 + 2 * i]), int(face[5 + 2 * i])), 2, (255, 255, 0), -1)
 
             who = f"UID {uid}" if match else (f"NO MATCH (near {uid})" if uid is not None else "NO ENROLLED")
-            live_s = f"{live:.3f} ({band})" if live is not None else "off"
+            sub_s = " ".join(f"{k[0]}={v:.2f}" for k, v in parts.items())
+            live_s = f"{live:.3f} [{sub_s}] ({band})" if live is not None else "off"
             _draw_label(out, f"{who} cos={cos:.3f} | live={live_s}", x, y - 8, color)
             _draw_label(out, f"box={fw}x{fh} luma={luma:.0f} sharp={sharp:.0f}" + (f" [{hint}]" if hint else ""), x, y + fh + 18, (40, 40, 40))
-            dets.append({"uid": uid, "match": match, "cos": cos, "live": live, "band": band,
+            dets.append({"uid": uid, "match": match, "cos": cos, "live": live, "scores": parts, "band": band,
                          "hint": hint, "luma": luma, "sharp": sharp, "box": [x, y, fw, fh]})
 
-    hud = (f"FPS:{fps:4.1f}  {w}x{h} rot={rot}  enrolled={sorted(known)}  "
-           f"cos>={inference.MATCH_THRESHOLD} live>={inference.LIVE_PASS} luma>={inference.BRIGHT_MIN:.0f} sharp>={inference.SHARP_MIN:.0f}")
-    cv2.rectangle(out, (0, 0), (w, 26), (20, 20, 20), -1)
-    cv2.putText(out, hud, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (230, 230, 230), 1, cv2.LINE_AA)
+    focus_s = f"  focus={lens_d:.2f}D ({100.0/lens_d:.0f}cm)" if (lens_d and lens_d > 0.05) else ""
+    if too_close:
+        focus_s += " [TOO CLOSE]"
+    hud = (f"FPS:{fps:4.1f}  {w}x{h} rot={rot}  enrolled={sorted(known)}{focus_s}  "
+           f"live>={inference.LIVE_PASS} maxD={hardware.MAX_LENS_DIOPTERS:g}")
+    cv2.rectangle(out, (0, 0), (w, 26), (120, 20, 20) if too_close else (20, 20, 20), -1)
+    cv2.putText(out, hud, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (230, 230, 230), 1, cv2.LINE_AA)
     return out, dets
 
 

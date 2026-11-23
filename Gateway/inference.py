@@ -47,9 +47,9 @@ def liveness_band(local_score: float | None, live_pass: float | None = None, liv
     return "pass" if local_score >= hi else ("fail" if local_score < lo else "uncertain")
 
 
-# ---- ONNX models (YuNet + SFace + MiniFAS) ----------------------------------
+# ---- ONNX models (YuNet + SFace + 2-scale MiniFAS) --------------------------
 class _Models:
-    loaded, detector, recognizer, antispoof = False, None, None, None
+    loaded, detector, recognizer, antispoof, antispoof_wide = False, None, None, None, None
 
 
 _M = _Models()
@@ -72,14 +72,48 @@ def load_models(folder: Path | None = None) -> bool:
         import onnxruntime as ort
         if (f := folder / "best_model.onnx").exists() and f.stat().st_size > 10_000:
             _M.antispoof = ort.InferenceSession(str(f), providers=["CPUExecutionProvider"])
+        if (fw := folder / "minifasnet_v2.onnx").exists() and fw.stat().st_size > 10_000:
+            _M.antispoof_wide = ort.InferenceSession(str(fw), providers=["CPUExecutionProvider"])
     except Exception:
-        log.warning("MiniFAS ONNX model not loaded")
+        log.warning("MiniFAS ONNX models not loaded")
     return _M.detector is not None and _M.recognizer is not None
 
 
 def antispoof_ready() -> bool:
     load_models()
-    return _M.antispoof is not None
+    return _M.antispoof is not None or _M.antispoof_wide is not None
+
+
+def _square_crop(bgr, x: int, y: int, fw: int, fh: int, scale: float):
+    import cv2
+    h, w = bgr.shape[:2]
+    sz = max(1, int(max(fw, fh) * scale))
+    x0, y0 = int(x + fw / 2.0 - sz / 2.0), int(y + fh / 2.0 - sz / 2.0)
+    sub = bgr[max(0, y0):min(h, y0 + sz), max(0, x0):min(w, x0 + sz)]
+    return cv2.copyMakeBorder(
+        sub, max(0, -y0), max(0, (y0 + sz) - h), max(0, -x0), max(0, (x0 + sz) - w), cv2.BORDER_REFLECT_101,
+    )
+
+
+def score_local_liveness(bgr, x: int, y: int, fw: int, fh: int) -> tuple[float | None, dict[str, float]]:
+    """Run local 2-scale anti-spoof ensemble: 1.5x tight texture + 2.7x wide bezel/context (fail-secure min)."""
+    import cv2, numpy as np
+    scores: dict[str, float] = {}
+    if _M.antispoof is not None:
+        crop = _square_crop(bgr, x, y, fw, fh, 1.5)
+        interp = cv2.INTER_LANCZOS4 if 128 > crop.shape[0] else cv2.INTER_AREA
+        rgb = cv2.cvtColor(cv2.resize(crop, (128, 128), interpolation=interp), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        logits = _M.antispoof.run(None, {_M.antispoof.get_inputs()[0].name: np.transpose(rgb, (2, 0, 1))[None, ...]})[0][0]
+        ex = np.exp(logits - np.max(logits))
+        scores["tight"] = round(float((ex / np.sum(ex))[0]), 4)
+    if _M.antispoof_wide is not None:
+        # Minivision Silent-Face 2.7x: 80x80 BGR float32 [0..255], softmax class 1 = real
+        wcrop = _square_crop(bgr, x, y, fw, fh, 2.7)
+        img = cv2.resize(wcrop, (80, 80), interpolation=cv2.INTER_AREA).astype(np.float32)
+        logits = _M.antispoof_wide.run(None, {_M.antispoof_wide.get_inputs()[0].name: np.transpose(img, (2, 0, 1))[None, ...]})[0][0]
+        ex = np.exp(logits - np.max(logits))
+        scores["wide"] = round(float((ex / np.sum(ex))[1]), 4)
+    return (min(scores.values()) if scores else None), scores
 
 
 def analyze(image_b64: str) -> tuple[list[float] | None, float | None, str | None, str | None]:
@@ -116,27 +150,10 @@ def analyze(image_b64: str) -> tuple[list[float] | None, float | None, str | Non
     norm = float(np.linalg.norm(feat))
     emb = (feat / norm if norm > 0 else feat).tolist()
 
-    def _square_crop(scale: float):
-        sz = max(1, int(max(fw, fh) * scale))
-        x0, y0 = int(x + fw / 2.0 - sz / 2.0), int(y + fh / 2.0 - sz / 2.0)
-        sub = bgr[max(0, y0):min(h, y0 + sz), max(0, x0):min(w, x0 + sz)]
-        return cv2.copyMakeBorder(
-            sub, max(0, -y0), max(0, (y0 + sz) - h), max(0, -x0), max(0, (x0 + sz) - w),
-            cv2.BORDER_REFLECT_101,
-        )
-
-    crop = _square_crop(1.5)                # exact 1.5x crop MiniFAS was trained on
-    cloud_crop = _square_crop(2.5)          # wider 2.5x crop so cloud VLM sees phone bezels/fingers/glare
+    cloud_crop = _square_crop(bgr, x, y, fw, fh, 2.5)  # wider 2.5x crop so cloud VLM sees phone bezels/fingers/glare
     ok_jpg, buf = cv2.imencode(".jpg", cv2.resize(cloud_crop, (256, 256), interpolation=cv2.INTER_AREA), [int(cv2.IMWRITE_JPEG_QUALITY), 90])
     crop_b64 = base64.b64encode(buf.tobytes()).decode() if ok_jpg else image_b64
-
-    live_score = None
-    if _M.antispoof is not None:
-        interp = cv2.INTER_LANCZOS4 if 128 > crop.shape[0] else cv2.INTER_AREA
-        rgb = cv2.cvtColor(cv2.resize(crop, (128, 128), interpolation=interp), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        logits = _M.antispoof.run(None, {_M.antispoof.get_inputs()[0].name: np.transpose(rgb, (2, 0, 1))[None, ...]})[0][0]
-        ex = np.exp(logits - np.max(logits))
-        live_score = round(float((ex / np.sum(ex))[0]), 4)
+    live_score, _ = score_local_liveness(bgr, x, y, fw, fh)
     return emb, live_score, crop_b64, None
 
 

@@ -12,6 +12,8 @@ SHAKE_G = float(e("SHAKE_G", "0.5"))
 MOTION_CONFIRM_S, MOTION_WINDOW_S = float(e("MOTION_CONFIRM_S", "3")), float(e("MOTION_WINDOW_S", "10"))
 MOTION_ALERT_COOLDOWN_S = float(e("MOTION_ALERT_COOLDOWN_S", "300"))
 CAMERA, CAMERA_ROTATE = e("CAMERA", ""), int(e("CAMERA_ROTATE", "0"))
+MAX_LENS_DIOPTERS = float(e("MAX_LENS_DIOPTERS", "4.0"))   # IMX708 PDAF: >4.0 D (~25 cm) rejects phone crammed to lens
+LAST_LENS_DIOPTERS: float | None = None
 MATRIX_SPI, MATRIX_BRIGHTNESS = e("MATRIX_SPI", ""), int(e("MATRIX_BRIGHTNESS", "3"))
 MATRIX_ROTATE, MATRIX_FLIP = int(e("MATRIX_ROTATE", "0")), e("MATRIX_FLIP") == "1"
 TICK_S = 0.2
@@ -60,6 +62,11 @@ def camera_should_wake(present: bool, waiting: set[int], paused: bool, session_d
 def fill_light_should_be_on(awake: bool, lux: float | None, was_on: bool) -> bool:
     """Turn fill-light relay ON when camera wakes in the dark; latch ON until camera sleeps (prevents BH1750 strobe)."""
     return awake and (was_on or (lux is not None and lux < LUX_DARK))
+
+
+def focus_too_close(diopters: float | None, max_diopters: float = MAX_LENS_DIOPTERS) -> bool:
+    """True when IMX708 autofocus reports subject closer than 1/max_diopters m (blocks full-frame phone replay)."""
+    return max_diopters > 0 and diopters is not None and diopters > max_diopters
 
 
 def motion_alert_due(active: list[tuple[float, float]], now: float, lux: float | None,
@@ -339,11 +346,19 @@ def open_camera():
         pass                                # fixed-focus camera modules have no AF
 
     def grab():
+        global LAST_LENS_DIOPTERS
         buf = io.BytesIO()
         cam.capture_file(buf, format="jpeg")
+        try:
+            lp = cam.capture_metadata().get("LensPosition")
+            LAST_LENS_DIOPTERS = round(float(lp), 2) if lp is not None else None
+        except Exception:
+            LAST_LENS_DIOPTERS = None
         return b64(buf.getvalue())
 
     def close():
+        global LAST_LENS_DIOPTERS
+        LAST_LENS_DIOPTERS = None
         for fn in (cam.stop, cam.close):
             try:
                 fn()
