@@ -210,6 +210,7 @@ class ImuSensor:
 
     def __init__(self, read_accel, baseline_file: Path = IMU_BASELINE_FILE):
         self._read, self.baseline_file = read_accel, baseline_file
+        self._lock = threading.Lock()
         self.baseline = self._load_baseline()
         self.last_shake_at, self.next_retry = -math.inf, 0.0
 
@@ -228,9 +229,20 @@ class ImuSensor:
             pass
 
     def calibrate(self, samples: int = 10) -> tuple[float, float, float]:
-        readings = [g for _ in range(max(1, samples)) if (g := self._read()) != (0.0, 0.0, 0.0)]
+        readings = []
+        for _ in range(max(1, samples)):
+            try:
+                with self._lock:
+                    g = self._read()
+                if g != (0.0, 0.0, 0.0):
+                    readings.append(g)
+            except OSError:
+                time.sleep(0.05)
+            else:
+                if samples > 1:
+                    time.sleep(0.02)
         if not readings:
-            raise OSError("MPU6050 returned (0,0,0) — sensor asleep or brownout")
+            raise OSError("MPU6050 returned no valid samples — check I2C/VCC wiring")
         self._save(tuple(round(sum(col) / len(readings), 4) for col in zip(*readings)))
         return self.baseline
 
@@ -239,14 +251,15 @@ class ImuSensor:
         if now < self.next_retry:
             return None
         try:
-            g = self._read()
+            with self._lock:
+                g = self._read()
         except OSError:
-            log.warning("MPU6050 read failed; retrying in 10 s")
-            self.next_retry = now + 10.0
+            log.warning("MPU6050 read failed; retrying in 2 s")
+            self.next_retry = now + 2.0
             return None
         if g == (0.0, 0.0, 0.0):
-            log.warning("MPU6050 returned (0,0,0) (asleep/brownout); retrying in 10 s")
-            self.next_retry = now + 10.0
+            log.warning("MPU6050 returned (0,0,0) (asleep/brownout); retrying in 2 s")
+            self.next_retry = now + 2.0
             return None
         if self.baseline is None:
             self._save(g)

@@ -438,9 +438,9 @@ def test_imu_ignores_asleep_zero_vector_instead_of_false_shake(tmp_path):
     imu = hardware.ImuSensor(lambda: next(readings), baseline_file=tmp_path / "imu.json")
     assert imu.sample(now=10.0) is None
     assert imu.baseline is None
-    # Backs off for 10 s, then recovers cleanly once awake
-    assert imu.sample(now=15.0) is None
-    assert imu.sample(now=21.0) == (0.0, False)
+    # Backs off for 2 s, then recovers cleanly once awake
+    assert imu.sample(now=11.0) is None
+    assert imu.sample(now=13.0) == (0.0, False)
     assert imu.baseline == (0.0, 0.0, 1.0)
 
 

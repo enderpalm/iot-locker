@@ -87,10 +87,6 @@ def changes(prev: dict | None, cur: dict) -> list[tuple[str, dict]]:
     return out
 
 
-def _tampered(s: dict, suppress_shake: bool = False) -> bool:
-    return (s.get("tilt_deg") or 0.0) >= TILT_ALERT_DEG or (not suppress_shake and bool(s.get("shake")))
-
-
 def alerts(prev: dict | None, cur: dict, open_since: dict[str, float], now: float, *,
            suppress_shake: bool = False, dark: bool = False, present: bool = False,
            skip_door_alerts: bool = False) -> list[dict]:
@@ -105,9 +101,13 @@ def alerts(prev: dict | None, cur: dict, open_since: dict[str, float], now: floa
             if now - open_since.setdefault(d, now) >= DOOR_OPEN_ALERT_S:
                 out.append({"type": "door_left_open", "door": d, "detail": f"open for {DOOR_OPEN_ALERT_S} s"})
                 open_since[d] = math.inf
-    if _tampered(cur, suppress_shake) and not (prev and _tampered(prev, suppress_shake)):
-        parts = [f"tilt {cur['tilt_deg']} deg"] if (cur.get("tilt_deg") or 0.0) >= TILT_ALERT_DEG else []
-        if cur.get("shake") and not suppress_shake:
+    tilted = (cur.get("tilt_deg") or 0.0) >= TILT_ALERT_DEG
+    shaken = not suppress_shake and bool(cur.get("shake"))
+    prev_tilted = bool(prev and (prev.get("tilt_deg") or 0.0) >= TILT_ALERT_DEG)
+    prev_shaken = bool(prev and not suppress_shake and prev.get("shake"))
+    if (tilted and not prev_tilted) or (shaken and not prev_shaken):
+        parts = [f"tilt {cur['tilt_deg']} deg"] if tilted else []
+        if shaken:
             parts.append("shake")
         detail = ", ".join(parts or [f"tilt {cur.get('tilt_deg', 0)} deg"])
         detail += " (in the dark)" if dark else (" (person present)" if present else "")
