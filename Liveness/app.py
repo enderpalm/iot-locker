@@ -1,0 +1,142 @@
+"""Self-hosted cloud liveness service (../protocol.md §2.5.2).
+Runs a 2-scale passive ONNX ensemble (2.7x wide bezel/context + 1.5x tight 98.2% texture) on CPU or CUDA GPU,
+with an optional Ollama VLM pass when OLLAMA_URL is configured on a GPU host. Never writes images to disk."""
+import asyncio, base64, hmac, json, logging, os, time
+from pathlib import Path
+from typing import Annotated
+
+import cv2, httpx, numpy as np, onnxruntime as ort
+from fastapi import FastAPI, Header, HTTPException
+from pydantic import BaseModel, StringConstraints
+
+e = os.environ.get
+LIVENESS_TOKEN = e("LIVENESS_TOKEN", "")
+CLOUD_LIVE_THRESHOLD = float(e("CLOUD_LIVE_THRESHOLD", "0.5"))
+MODELS_DIR = Path(e("MODELS_DIR", Path(__file__).resolve().parent / "models"))
+OLLAMA_URL, OLLAMA_MODEL = e("OLLAMA_URL", "").rstrip("/"), e("OLLAMA_MODEL", "qwen2.5vl:3b")
+
+log = logging.getLogger("liveness")
+logging.basicConfig(level=logging.INFO)
+app = FastAPI(title="Anti-Fanum Tax Vault — Cloud Liveness")
+
+VLM_PROMPT = (
+    "Face anti-spoofing check. Is this a REAL LIVE person physically in front of the camera, or a SPOOF "
+    "(phone/tablet screen, bezels, fingers holding a device, glare, printed paper, mask)? "
+    'Reply JSON only: {"live": true|false, "score": 0.0..1.0, "reason": "short 5-word reason"}.'
+)
+
+
+def _softmax(logits: np.ndarray) -> np.ndarray:
+    ex = np.exp(logits - np.max(logits))
+    return ex / np.sum(ex)
+
+
+class Ensemble:
+    def __init__(self, folder: Path = MODELS_DIR):
+        avail = ort.get_available_providers()
+        providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in avail] or ["CPUExecutionProvider"]
+        self.providers = providers
+        self.wide = self._load(folder / "minifasnet_v2.onnx", providers)
+        self.tight = self._load(folder / "best_model_98.onnx", providers)
+
+    @staticmethod
+    def _load(path: Path, providers: list[str]):
+        if path.exists() and path.stat().st_size > 10_000:
+            log.info("loaded %s (%s)", path.name, providers[0])
+            return ort.InferenceSession(str(path), providers=providers)
+        log.warning("missing model %s", path)
+        return None
+
+    def score_bgr(self, bgr: np.ndarray) -> dict[str, float]:
+        out: dict[str, float] = {}
+        if self.wide is not None:
+            # Minivision Silent-Face 2.7x: 80x80 BGR float32 in [0..255], class 1 = real
+            img = cv2.resize(bgr, (80, 80), interpolation=cv2.INTER_AREA).astype(np.float32)
+            logits = self.wide.run(None, {self.wide.get_inputs()[0].name: np.transpose(img, (2, 0, 1))[None, ...]})[0][0]
+            out["wide_2.7x"] = round(float(_softmax(logits)[1]), 4)
+        if self.tight is not None:
+            # Center-crop inner 60% (1.5x / 2.5x) -> 128x128 RGB [0..1] INTER_AREA, class 0 = real
+            h, w = bgr.shape[:2]
+            m_y, m_x = int(h * 0.2), int(w * 0.2)
+            inner = bgr[m_y:max(m_y + 1, h - m_y), m_x:max(m_x + 1, w - m_x)]
+            interp = cv2.INTER_LANCZOS4 if 128 > inner.shape[0] else cv2.INTER_AREA
+            rgb = cv2.cvtColor(cv2.resize(inner, (128, 128), interpolation=interp), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+            logits = self.tight.run(None, {self.tight.get_inputs()[0].name: np.transpose(rgb, (2, 0, 1))[None, ...]})[0][0]
+            out["tight_98"] = round(float(_softmax(logits)[0]), 4)
+        return out
+
+
+ENSEMBLE: Ensemble | None = None
+
+
+def get_ensemble() -> Ensemble:
+    global ENSEMBLE
+    if ENSEMBLE is None:
+        ENSEMBLE = Ensemble()
+    return ENSEMBLE
+
+
+class LivenessIn(BaseModel):
+    attempt_id: str | None = None
+    image: Annotated[str, StringConstraints(max_length=2_000_000)]
+    local_score: float | None = None
+
+
+async def _ollama_vlm(image_b64: str) -> tuple[bool, float, str]:
+    body = {"model": OLLAMA_MODEL, "prompt": VLM_PROMPT, "images": [image_b64], "format": "json", "stream": False}
+    async with httpx.AsyncClient(timeout=8.0) as h:
+        r = (await h.post(f"{OLLAMA_URL}/api/generate", json=body)).raise_for_status().json()
+    parsed = json.loads(r["response"])
+    score = round(max(0.0, min(1.0, float(parsed.get("score", 1.0 if parsed.get("live") else 0.0)))), 4)
+    return bool(parsed.get("live")) and score >= CLOUD_LIVE_THRESHOLD, score, str(parsed.get("reason", ""))[:80]
+
+
+@app.get("/health")
+def health():
+    ens = get_ensemble()
+    loaded = [name for name, sess in (("wide_2.7x", ens.wide), ("tight_98", ens.tight)) if sess is not None]
+    return {"ok": bool(loaded) or bool(OLLAMA_URL), "models": loaded, "ollama": OLLAMA_MODEL if OLLAMA_URL else None,
+            "providers": ens.providers}
+
+
+@app.post("/api/gateway/liveness")
+async def liveness(body: LivenessIn, authorization: str | None = Header(None)):
+    if LIVENESS_TOKEN:
+        tok = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
+        if not hmac.compare_digest(tok, LIVENESS_TOKEN):
+            raise HTTPException(401, "Invalid liveness token")
+    try:
+        raw = base64.b64decode(body.image, validate=True)
+    except Exception:
+        raise HTTPException(422, "image: invalid base64")
+    if len(raw) < 1000:
+        raise HTTPException(422, "image: too small")
+    bgr = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise HTTPException(422, "image: invalid jpeg")
+
+    t0 = time.monotonic()
+    scores = await asyncio.to_thread(get_ensemble().score_bgr, bgr)
+    reason = ""
+    if OLLAMA_URL:
+        try:
+            vlm_live, vlm_score, reason = await _ollama_vlm(body.image)
+            scores["vlm"] = vlm_score
+        except Exception as err:
+            log.warning("ollama vlm failed: %s", err)
+            if not scores:
+                raise HTTPException(503, "Liveness backend unavailable")
+    if not scores:
+        raise HTTPException(503, "No liveness models loaded")
+
+    # Fail-secure ensemble: min() across loaded models so any spoof detector can veto
+    score = round(min(scores.values()), 4)
+    live = score >= CLOUD_LIVE_THRESHOLD
+    ms = int((time.monotonic() - t0) * 1000)
+    model_name = "+".join(scores.keys())
+    log.info("liveness attempt=%s local=%s score=%.4f live=%s scores=%s ms=%d",
+             body.attempt_id, body.local_score, score, live, scores, ms)
+    resp = {"live": live, "score": score, "model": model_name, "scores": scores, "latency_ms": ms}
+    if reason:
+        resp["reason"] = reason
+    return resp

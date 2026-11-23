@@ -1,0 +1,53 @@
+name: Gateway CI & Release
+
+on:
+  push:
+    branches: [Gateway]
+    tags: ["gateway-v*"]
+  pull_request:
+    branches: [Gateway]
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-release:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Gateway
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Sync dependencies
+        run: uv sync --extra face
+
+      - name: Run Gateway unit test suite
+        run: uv run --extra face pytest -q
+
+      - name: Package slim runtime bundle & publish tagged release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/gateway-v')
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p /tmp/bundle/scripts
+          cp gateway.py inference.py node.py hardware.py dev.py matrix_frames.json pyproject.toml uv.lock .env.example deploy-pull.sh tools.sh /tmp/bundle/
+          cp scripts/download_models.py scripts/tui.py /tmp/bundle/scripts/
+          echo "${TAG} (${GITHUB_SHA})" > /tmp/bundle/.version
+          tar -czf /tmp/gateway-runtime.tar.gz -C /tmp/bundle .
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -fa gateway-release -m "Verified Gateway release ${TAG} (${GITHUB_SHA::7})"
+          git push origin refs/tags/gateway-release --force
+
+          gh release delete "${TAG}" --yes 2>/dev/null || true
+          gh release create "${TAG}" /tmp/gateway-runtime.tar.gz \
+            --title "Gateway Runtime ${TAG} (${GITHUB_SHA::7})" \
+            --notes "Verified slim runtime bundle for Raspberry Pi Gateway (${TAG} @ ${GITHUB_SHA})"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

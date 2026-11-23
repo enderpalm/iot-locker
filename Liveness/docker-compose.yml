@@ -1,0 +1,17 @@
+services:
+  liveness:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "0.0.0.0:${LIVENESS_PORT:-8090}:8090"
+    restart: unless-stopped
+    # Uncomment when migrated to a Proxmox GPU VM (with NVIDIA Container Toolkit):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
