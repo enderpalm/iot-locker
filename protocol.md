@@ -3,8 +3,8 @@
 This file is the contract between the three programs that run the locker:
 
 - the **ESP32 node** (servos, reed switches, load cells, per-slot LEDs),
-- the **Pi gateway** (camera, PIR, BH1750 light sensor, MPU6050 IMU, MAX7219 LED matrix, and the face AI),
-- the **backend** (the MQTT broker, the bridge and the API on the cloud VM).
+- the **Pi gateway** (camera, PIR, BH1750 light sensor, optional fill-light relay, MPU6050 IMU, MAX7219 LED matrix, and the face AI),
+- the **backend** (the MQTT broker, the bridge, the API, and the optional `Liveness/` cloud liveness service).
 
 If you change a message, change this file **and** both sides in the same change. Backend setup and testing (broker users, certificates, `watch_all`) stay in `Backend/mqtt.md`. This file only says what is sent.
 
@@ -174,7 +174,7 @@ The bridge unlocks the inside door of the user's oldest stored parcel only when 
 `{"present": true, "ts": "..."}`. `present` stays true for `PIR_HOLD_S` after the PIR output goes low.
 
 #### `locker/gateway/light` (Pi → bridge)
-`{"lux": 120.5, "ts": "..."}`, from the BH1750.
+`{"lux": 120.5, "ts": "..."}`, from the BH1750. When the optional camera fill-light relay (`LIGHT_LED_PIN`) is ON in the dark, ambient BH1750 reads pause so the fill LED does not skew lux or after-hours alerts.
 
 ### 2.3 Node topics (published by the Pi for the ESP32)
 
@@ -224,7 +224,7 @@ The bridge unlocks the inside door of the user's oldest stored parcel only when 
 ```
 - Always send **both slots and all four doors in one message**. The bridge replaces its whole view with each telemetry message, and a missing door counts as "not closed", which blocks unlocks.
 - `weight_g` is grams after tare, as a whole number. The bridge decides "parcel in" from 2 s of steady readings.
-- `tilt_deg` and `shake` come from the Pi's MPU6050, not from the ESP32. `tilt_deg` is the angle between gravity now and gravity at startup. `shake` is true if the acceleration moved more than `SHAKE_G` from 1 g within the last second.
+- `tilt_deg` and `shake` come from the Pi's MPU6050 (run in accel-only mode, `0x6C=0x07` / `0x6B=0x08`, with auto-re-wake on brownout/sleep), not from the ESP32. `tilt_deg` is the angle between gravity now and the resting baseline in `imu_baseline.json`. `shake` is true if `|‖g‖ − ‖baseline‖| >= SHAKE_G` within the last second.
 - If the serial link is down, the Pi stops sending telemetry rather than send stale values.
 
 #### `locker/node/status` (Pi → bridge)
@@ -247,8 +247,8 @@ The bridge unlocks the inside door of the user's oldest stored parcel only when 
 | `forced_door` | Pi, from serial `ALERT` | a reed switch opens while that latch is locked |
 | `door_left_open` | Pi, from serial `ALERT` | a door stays open longer than `DOOR_OPEN_ALERT_S` (120 s), once per opening |
 | `interlock_fault` | Pi, from serial `ALERT` or a `RESULT` with code `1` | both doors of one slot read open, a latch doesn't reach its position, or the ESP32 refused an unlock |
-| `tamper` | Pi, from its IMU | tilt above `TILT_ALERT_DEG` or a shake. Shake alerts are suppressed during normal door vibration (`DOOR_SLAM_GRACE_S` after an authorized door edge or while a door is legitimately open). `detail` says which and adds context (`"in the dark"` or `"with person present"`). At most one per `TAMPER_COOLDOWN_S` (60 s). |
-| `face_failures` | Pi | 3 failed face attempts in one visit. The camera then pauses for 30 s. |
+| `tamper` | Pi, from its IMU | rising edge of tilt ≥ `TILT_ALERT_DEG` or shake (evaluated independently). Shake alerts are suppressed during normal door vibration (`DOOR_SLAM_GRACE_S` after an authorized door edge or while a door is legitimately open). `detail` says which and adds context (`"(in the dark)"` or `"(person present)"`). At most one per `TAMPER_COOLDOWN_S` (60 s). |
+| `face_failures` | Pi | 3 failed face attempts in one visit. The camera then pauses for `PAUSE_S` (10 s default). |
 | `liveness_unavailable` | Pi | a face matched but no liveness check could decide (§2.6), so the unlock is refused |
 | `after_hours_motion` | Pi | the PIR is active for `MOTION_CONFIRM_S` within `MOTION_WINDOW_S` while the light is below `LUX_DARK`. Once per visit, at most one per `MOTION_ALERT_COOLDOWN_S`. |
 
@@ -287,10 +287,11 @@ Content-Type: application/json
 
 Response `200`:
 ```json
-{"live": true, "score": 0.91, "model": "gemini-2.5-flash-lite", "reason": "natural skin and lighting"}
+{"live": true, "score": 0.91, "model": "wide_2.7x+tight_98",
+ "scores": {"wide_2.7x": 0.91, "tight_98": 0.96}, "latency_ms": 42}
 ```
-- `score` is P(real). `live` is `score >= CLOUD_LIVE_THRESHOLD`, decided by the server. `reason` is optional.
-- Any other status, a malformed body, or no answer within `LIVENESS_TIMEOUT_S` (3 s) gives `liveness.result: "unavailable"`.
+- `score` is P(real) (fail-secure `min()` across the loaded models in `Liveness/` — `minifasnet_v2.onnx` 2.7× wide + `best_model_98.onnx` 1.5× tight, plus optional Ollama VLM when configured on GPU). `live` is `score >= CLOUD_LIVE_THRESHOLD` (`0.5`), decided by the server. `scores`, `latency_ms`, and `reason` are optional.
+- Any other status, a malformed body, or no answer within `LIVENESS_TIMEOUT_S` (`5 s`) gives `liveness.result: "unavailable"`.
 - **The server must not write the image anywhere**: no disk, no database, no request logs. It keeps only `attempt_id`, `score`, `model` and the time.
 
 ### 2.6 Face data rules
@@ -308,15 +309,15 @@ Response `200`:
 **The face pipeline, on the Pi:**
 
 1. **Detect** (YuNet, score ≥ 0.65). Skip the frame if there is no face. If there are several, use the largest.
-2. **Quality**: face box at least 80 px wide, sharp enough (`Laplacian var >= SHARP_MIN`, default `25`), bright enough (`mean >= BRIGHT_MIN`, default `30`). Skip the frame if not.
+2. **Quality & focus distance**: face box at least 80 px wide, sharp enough (`Laplacian var >= SHARP_MIN`, default `25`), bright enough (`mean >= BRIGHT_MIN`, default `30`), and IMX708 autofocus distance `LensPosition <= MAX_LENS_DIOPTERS` (default `4.0 D` ≈ 25 cm, rejecting close-up full-frame phone screens with `"move back"`). Skip the frame if not.
 3. **Embed** (SFace): a 128-number unit vector.
 4. **Match**: cosine similarity against the embeddings of the waiting owners only (`locker/gateway/waiting`). If a user has several embeddings, take the best one. `match` = best score ≥ `MATCH_THRESHOLD`.
 5. **Passive liveness**, only if it matched:
-   - Run local MiniFAS (1.5× reflect-padded square crop, `INTER_AREA` resize to 128×128) across `LIVE_FRAMES` consecutive frames (default `3`) and take `min(frame_scores)` as `local_score` so a single lucky spoof frame cannot pass.
-   - `local_score` ≥ `LIVE_PASS` (default `0.8`, recommended `0.95` with cloud VLM): `pass`, `stage: "local"`
+   - Run the **2-scale local MiniFAS ensemble** — `best_model.onnx` (1.5× reflect-padded tight crop, 128×128 RGB `[0..1]`) and `minifasnet_v2.onnx` (2.7× reflect-padded wide crop, 80×80 BGR `[0..255]`) taking `min(tight, wide)` — across `LIVE_FRAMES` consecutive frames (default `3`), and take `min(frame_scores)` as `local_score` so a single lucky spoof frame cannot pass.
+   - `local_score` ≥ `LIVE_PASS` (default `0.8`, recommended `0.95` with cloud liveness): `pass`, `stage: "local"`
    - `local_score` < `LIVE_FAIL` (`0.3`): `fail`, `stage: "local"`
    - in between: ask the cloud (§2.5.2) with the wider 2.5× 256×256 crop. Its answer decides, `stage: "cloud"`. If `LIVENESS_URL` is empty, in between counts as `fail`.
-   - the local model isn't loaded, or the cloud can't answer: `unavailable`, plus a `liveness_unavailable` alert
+   - no local liveness model is loaded, or the cloud can't answer: `unavailable`, plus a `liveness_unavailable` alert
 6. Publish `locker/gateway/face`. The bridge decides the unlock.
 
 **Enrollment** uses the same detect, quality and embed steps. Web photos get no liveness check (the user signed in, and it's their own account). Shots captured at the locker must pass the local liveness check. One good photo is enough (single-sample enrollment), and up to 5 are kept.
@@ -434,10 +435,11 @@ These hold even when the Pi is off.
 | `ALERT` | `locker/alert/<type>` |
 | `HELLO` (`proto` matches) | `locker/node/status` `{"online": true, "fw": "<major.minor.patch>"}` |
 | IMU over `TILT_ALERT_DEG`, or a shake | `locker/alert/tamper` |
-| `locker/gateway/feedback` `unlocked` | `LED` `slot = compartment − 1`, pattern `3`, `hold_s` 5. The matrix shows the slot number and an arrow. |
-| `locker/gateway/feedback` `denied` | The matrix shows a cross for 3 s. Nothing goes to the ESP32. |
+| `locker/gateway/feedback` `unlocked` | `LED` `slot = compartment − 1`, pattern `3`, `hold_s` 5. The MAX7219 matrix plays the slot digit → padlock unlock animation (`slot_1` / `slot_2`). |
+| `locker/gateway/feedback` `denied` | The MAX7219 matrix plays the shaking `X` (`denied`) for 4 s. Nothing goes to the ESP32. |
+| `locker/node/cmd` `unlock` / `lock` (ok) or auto-relock `RESULT` | The MAX7219 matrix plays the slot digit → padlock unlock (`slot_1`/`slot_2`) or slam-shut lock (`locked_1`/`locked_2`) animation. |
 
-The MAX7219 matrix is local to the Pi and adds no messages. Besides feedback, it shows a face icon while the camera is awake.
+The MAX7219 matrix (compact 64-bit hex frames in `matrix_frames.json`) and optional dark fill-light relay (`LIGHT_LED_PIN`, switched ON when the camera wakes and `lux < LUX_DARK`, latched until sleep) are local to the Pi and add no MQTT messages. Besides unlock/lock feedback, the matrix animates `idle`, `motion`, `empty`, `looking`, `checking`, `enroll`, `nomatch`, `offline`, and a live disappearing-lock → `3..2..1` lockout countdown during `PAUSE_S`.
 
 ## 5. Error handling
 
@@ -456,7 +458,7 @@ The MAX7219 matrix is local to the Pi and adds no messages. Besides feedback, it
 | MQTT payload isn't valid JSON, or a field is missing | Logged and ignored. Commands from the bridge always come with every field. |
 | Liveness can't decide (local model missing, or the cloud failed or timed out) | `liveness.result: "unavailable"`, the unlock is refused, and `locker/alert/liveness_unavailable` is sent. The person picks up with the link instead. |
 | Weight reading is impossible (a load cell fault bit is set) | That slot is left out of `weight_g`. Never send `null`: the database column is `NOT NULL`, and `settled_weight()` can't compare `None`. Without a reading, the bridge won't assign the slot or mark a parcel stored or collected. |
-| An I2C sensor (BH1750, MPU6050) stops answering | Its readings stop (`light`), or `tilt_deg` and `shake` are left out of telemetry. The Pi logs it once and retries every 10 s. No alert. |
+| An I2C sensor (BH1750, MPU6050) stops answering or resets | Its readings stop (`light`), or `tilt_deg` and `shake` are left out of telemetry. BH1750 retries every 10 s; MPU6050 retries every 2 s, ignores invalid `(0, 0, 0)` vectors, and auto-re-wakes from sleep (`0x6B=0x40`) in accel-only mode. No alert. |
 
 ## 6. Timings and tuning knobs
 
@@ -475,14 +477,14 @@ The MAX7219 matrix is local to the Pi and adds no messages. Besides feedback, it
 | `DOOR_OPEN_ALERT_S` | 120 s | ESP32 |
 | reed debounce | 50 ms | ESP32 |
 | `TILT_ALERT_DEG`, `SHAKE_G`, `TAMPER_COOLDOWN_S` | 20°, 0.5 g, 60 s | Pi, tune on the mounted locker |
-| `LIGHT_EVERY_S`, `LUX_DARK` | 5 s, 50 lux | Pi |
+| `LIGHT_EVERY_S`, `LUX_DARK`, `LIGHT_LED_PIN` | 5 s, 50 lux, optional BCM GPIO (`LIGHT_LED_ACTIVE_HIGH=0`) | Pi: ambient light polling & dark fill-light relay |
 | `PIR_HOLD_S`, `MOTION_CONFIRM_S`, `MOTION_WINDOW_S`, `MOTION_ALERT_COOLDOWN_S` | 5 s, 3 s, 10 s, 300 s | Pi |
 | `MATCH_THRESHOLD` | 0.363 (SFace default, recalibrate with the evaluation) | Pi |
-| `LIVE_PASS`, `LIVE_FAIL`, `LIVE_FRAMES` | 0.8 (0.95 w/ cloud), 0.3, 3 | Pi: local liveness band and passive consensus frame count |
-| `BRIGHT_MIN`, `SHARP_MIN` | 30, 25 | Pi: minimum face ROI brightness and Laplacian sharpness |
-| `LIVENESS_TIMEOUT_S` | 3 s (5 s w/ cloud VLM) | Pi: cloud liveness call |
-| `CLOUD_LIVE_THRESHOLD` | set with the cloud model | API |
-| face attempts, pause | 3, 30 s | Pi |
+| `LIVE_PASS`, `LIVE_FAIL`, `LIVE_FRAMES` | 0.8 (0.95 w/ cloud), 0.3, 3 | Pi: local 2-scale liveness band and passive consensus frame count |
+| `BRIGHT_MIN`, `SHARP_MIN`, `MAX_LENS_DIOPTERS` | 30, 25, 4.0 D (~25 cm) | Pi: face ROI quality & IMX708 close-up spoof distance guard |
+| `LIVENESS_TIMEOUT_S` | 5 s | Pi: cloud liveness call |
+| `CLOUD_LIVE_THRESHOLD` | 0.5 | `Liveness/` service / API |
+| `MAX_ATTEMPTS`, `PAUSE_S` | 3, 10 s | Pi: lockout after 3 failed face attempts (with disappearing-lock countdown) |
 
 ## 7. Sequence diagrams: every locker flow
 
@@ -758,11 +760,11 @@ sequenceDiagram
     Note over P: gateway/waiting is not empty
     R->>P: walks up (PIR)
     P->>B: gateway/presence {present:true}
-    P->>P: camera on, MAX7219 matrix shows face icon
-    P->>P: YuNet detect → quality → SFace embed → decide() against waiting owners → match user 7
-    P->>P: local MiniFAS liveness → P(real)
-    opt P(real) in uncertain band (0.3..0.8) and LIVENESS_URL set
-        P->>L: POST 256×256 face crop (HTTPS)
+    P->>P: if lux < LUX_DARK, fill-light relay ON; camera on, MAX7219 shows looking animation
+    P->>P: YuNet detect → quality & focus distance → SFace embed → decide() against waiting owners → match user 7
+    P->>P: local 2-scale MiniFAS (1.5× + 2.7×) × 3 frames → min P(real)
+    opt P(real) in uncertain band (0.3..LIVE_PASS) and LIVENESS_URL set
+        P->>L: POST 256×256 2.5× face crop (HTTPS)
         L-->>P: {live:true, score}
     end
     P->>B: gateway/face {attempt_id, match:true, best_user_id:7, liveness:{result:pass, stage, score}, final:true}
@@ -775,7 +777,7 @@ sequenceDiagram
     P->>B: node/ack {unlocked}
     B->>B: compartment open_inside, event/flow {pickup, unlocked}
     B->>P: gateway/feedback {attempt_id, unlocked, compartment:1}
-    P->>P: MAX7219 matrix shows slot 1 icon for 5 s
+    P->>P: MAX7219 plays slot 1 → padlock unlock animation
     P->>E: LED (slot=0, pattern=3, hold_s=5)
     E-->>P: LINK_ACK
     Note over R,E: open, take the parcel, close: same as the end of §7.7<br/>(order collected, method face)
@@ -804,11 +806,11 @@ sequenceDiagram
     else match + pass, but the bridge refuses
         P->>B: gateway/face {match:true, liveness:{result:pass}}
         B->>P: gateway/feedback {denied}
-        P->>P: MAX7219 matrix shows cross icon for 3 s
+        P->>P: MAX7219 plays shaking X (denied) for 4 s
     end
     opt third failed attempt (final:true)
         P->>B: alert/face_failures {"3 failed attempts, use the link"}
-        P->>P: camera paused for 30 s, session done until the person leaves
+        P->>P: camera paused for PAUSE_S (10 s), MAX7219 plays disappearing-lock → 3..2..1 countdown
     end
 ```
 
@@ -1044,12 +1046,14 @@ sequenceDiagram
 ## 9. Open points
 
 - **I2C → UART in the Backend docs:** `Backend/mqtt.md`, the comment at the top of `Backend/mosquitto/acl` and in `bridge.on_status` still mention the ESP32 on I2C. The topics don't change, only the physical link between the Pi and the ESP32.
-- **Cloud liveness endpoint (§2.5.2):** the API doesn't have `POST /api/gateway/liveness` or `LIVENESS_TOKEN` yet (Backend's part). Until then, set `LIVENESS_URL` empty, and the uncertain band counts as `fail`.
+- **Cloud liveness deployment (§2.5.2):** standalone containerized `Liveness/` service (`POST /api/gateway/liveness`, 2-scale ONNX + optional Ollama VLM) is implemented and ready to host on the cloud VM / Proxmox; Backend API can proxy or Pi can call it directly via `LIVENESS_URL`.
+- **Web Admin calibration controls:** `locker/node/cmd` supports `tare` and `imu_calibrate` on the Pi; Backend/Frontend Admin UI buttons are not wired yet.
 - **`face_enrolled` after a model change:** the backend's flag stays true when the Pi drops embeddings after a model change. For now, an admin clears it by hand.
 - LED color (§3.4).
 
 ## Changelog
 
+- 2026-11-23 (gateway-v0.5.13): Local 2-scale MiniFAS ensemble on Pi (`best_model.onnx` 1.5× + `minifasnet_v2.onnx` 2.7×) + IMX708 `LensPosition` close-up spoof guard (`MAX_LENS_DIOPTERS=4.0`), standalone containerized `Liveness/` cloud service (`wide_2.7x+tight_98` + optional Ollama VLM), compact 64-bit hex MAX7219 animations (`matrix_frames.json`) with slot unlock/lock transitions & live 10 s (`PAUSE_S=10`) disappearing-lock countdown, optional PIR+lux dark fill-light relay (`LIGHT_LED_PIN`), accel-only MPU6050 wake/auto-recovery with baseline-relative shake & independent tilt/shake tamper edges, and dev-only shared-camera MJPEG debug stream (`DEV_CAM_PORT` in `dev.py`).
 - 2026-11-23: Passive multi-frame local liveness consensus (`LIVE_FRAMES=3`, optional `liveness.frame_scores`), wider 2.5× reflect-padded crop (`256×256`) for cloud liveness (§2.5.2, optional `reason` field), YuNet score threshold `0.65`, `SHARP_MIN=25` / `BRIGHT_MIN=30`, and Pi gateway split cleanly into `gateway.py` (all MQTT), `inference.py`, `node.py`, `hardware.py`, and `dev.py`.
 - 2026-11-21: UART instead of I2C for the ESP32. One MQTT client (`gateway`), as in the ACL. `node/cmd` carries `ts` and is dropped when stale; also accepts `tare` and `imu_calibrate`. Two-stage liveness with a cloud call (§2.5.2), face data rules (§2.6). New `SYNC` frame, U frames use `seq 0`, `LED` gets `hold_s`, the largest frame is 11 bytes, and frame examples were added. `after_hours_motion` alert, the LED matrix, `capturing` enrollment progress, and all 17 sequence diagrams (§7) moved here from `Gateway/sequence-diagrams.md`. `light` drops `led_on`. `DOOR_OPEN_ALERT_S` is 120 s and `TILT_ALERT_DEG` is 20°, as in the code.
 - 2026-11-09: a load cell fault leaves the slot out of `weight_g` instead of sending `null`.

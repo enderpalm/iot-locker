@@ -9,8 +9,7 @@ sudo apt-get install -y mosquitto-clients i2c-tools python3-gpiozero python3-lgp
 if command -v raspi-config >/dev/null; then
   sudo raspi-config nonint do_i2c 0        # I2C on, for BH1750 light sensor & MPU6050 IMU
   sudo raspi-config nonint do_spi 0        # SPI on, for MAX7219 LED matrix
-  sudo raspi-config nonint do_serial_cons 1 || true  # disable serial login shell on UART
-  sudo raspi-config nonint do_serial_hw 0   || true  # enable UART hardware port
+  sudo raspi-config nonint do_serial_hw 0  || true  # enable UART hardware port
 fi
 sudo usermod -aG dialout,i2c,spi,gpio,video "$USER" || true
 
