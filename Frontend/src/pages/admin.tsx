@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
-import { Activity, AlertTriangle, BarChart3, Clock, Copy, Eraser, LayoutGrid, Link2, MessageSquare, Package, RefreshCw, ScanFace, Users } from 'lucide-react'
+import { Activity, AlertTriangle, BarChart3, CheckCheck, Clock, Copy, Eraser, LayoutGrid, Link2, MessageSquare, Package, RefreshCw, ScanFace, Users } from 'lucide-react'
 import { API, api, events, useMe, useMode } from '../api'
 import { Broc, Locker, type DoorState } from '../art'
 import { Banner, Button, Chip, Dialog, Dots, Empty, toast } from '../ui'
@@ -435,12 +435,19 @@ export function AdminInvites() {
 export function AdminAlerts() {
   const { data, err, reload } = useLive<{ items: Alert[] }>('/admin/alerts', ['alert', 'alert_acked', 'wiped'])
   const [all, setAll] = useState(false)
+  const [busy, setBusy] = useState(false)
   async function ack(id: number) {
     try { await api(`/admin/alerts/${id}/ack`, { method: 'POST' }); await reload() } catch (e) { fail(e) }
   }
+  async function ackAll() {
+    setBusy(true)
+    try { const r = await api<{ acked: number }>('/admin/alerts/ack-all', { method: 'POST' }); toast(`Acknowledged ${r.acked} alert${r.acked === 1 ? '' : 's'}`); await reload() } catch (e) { fail(e) } finally { setBusy(false) }
+  }
   const shown = (data?.items ?? []).filter(a => all || !a.acked_at)
+  const open = (data?.items ?? []).filter(a => !a.acked_at).length
   return <>
-    <h1 style={{ fontSize: '2.4rem' }}>Alerts</h1>
+    <div className="spread"><h1 style={{ fontSize: '2.4rem', margin: 0 }}>Alerts</h1>
+      {open > 0 && <Button variant="secondary" loading={busy} onClick={ackAll}><CheckCheck size={18} />Acknowledge all</Button>}</div>
     <div className="tabs" role="group" aria-label="Filter alerts"><button aria-pressed={!all} onClick={() => setAll(false)}>Open</button><button aria-pressed={all} onClick={() => setAll(true)}>All</button></div>
     {!data ? <Loading err={err} /> : shown.length === 0 ? <Empty pose="sleeping" title="All quiet">No open alerts. The vault is napping.</Empty> : (
       <ul className="list card flat" style={{ padding: '0 20px' }}>
