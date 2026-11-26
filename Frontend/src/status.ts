@@ -75,7 +75,8 @@ export const alertLabel = (type: string) => ALERTS[type] ?? type
 /** Invite state from the backend -> chip (an open invite is "pending"). */
 export const inviteChip = (state: string): Status => state === 'open' ? 'pending' : state as Status
 
-export const kg = (grams: number | null) => grams == null ? 'no reading' : `${(grams / 1000).toFixed(2)} kg`
+// A load cell drifts a few grams below its tare: show that as 0, never "-0.00 kg".
+export const kg = (grams: number | null) => grams == null ? 'no reading' : `${(Math.max(0, grams) / 1000).toFixed(2)} kg`
 
 /** Whole hours left until `t`, for "20 h left". */
 export const hoursLeft = (t: string, now = Date.now()) => Math.max(0, Math.floor((Date.parse(t) - now) / 36e5))
