@@ -22,8 +22,8 @@ async def relay(topic: str, m: dict):
     kind = topic.split("/")[-1]
     if kind == "flow":
         sse.push(f"{m['flow']}:{m['order_id']}", m["result"], m)
-        if m["flow"] == "takeout":
-            sse.push("admin", "takeout", m)
+        if m["flow"] in ("takeout", "maint"):
+            sse.push("admin", m["flow"], m)
     elif kind == "order" and m.get("user_id"):
         sse.push(f"user:{m['user_id']}", "order_status", m)
         sse.push("admin", "order", m)

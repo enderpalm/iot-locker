@@ -69,6 +69,11 @@ def freed_card(order_id: int, compartment: int, seconds: float, by_admin: bool) 
                        _field("Time inside", duration(seconds))]}
 
 
+def maint_card(what: str, admin_id, order_id: int | None = None) -> dict:
+    fields = [_field("Admin", f"#{admin_id}")] + ([_field("Order", f"#{order_id}")] if order_id else [])
+    return {"title": f"🔧 {what}", "description": "Maintenance", "color": AMBER, "fields": fields}
+
+
 def device_card(dev: str, online: bool) -> dict:
     return {"title": f"{'🟢' if online else '🔴'} {DEVICES.get(dev, dev)} {'online' if online else 'offline'}",
             "color": GREEN if online else RED}

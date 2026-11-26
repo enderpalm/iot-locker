@@ -1,7 +1,8 @@
 """The bridge: owns compartment state and is the only publisher of hardware commands.
 Run it as `python -m app.bridge`. Mock mode runs it in-process via `attach()`.
 
-Flows covered: courier drop, pickup by link, pickup by face (match + liveness pass), admin takeout, face.delete passthrough, telemetry writer.
+Flows covered: courier drop, pickup by link, pickup by face (match + liveness pass), admin takeout,
+admin maintenance (unlock any door, mark a compartment free), face.delete passthrough, telemetry writer.
 Phone enrollment: enroll.start with a url -> gateway/enroll/cmd fetch, gateway/enroll/progress -> event/enroll.
 Pi-camera enrollment: enroll.start without a url -> gateway/enroll/cmd capture.
 """
@@ -14,7 +15,7 @@ from dataclasses import dataclass, field
 
 from app import bus, db, settings
 from app.auth import new_token
-from app.notify import alert_buttons, alert_card, channel, device_card, freed_card, notify, stored_card
+from app.notify import alert_buttons, alert_card, channel, device_card, freed_card, maint_card, notify, stored_card
 
 log = logging.getLogger("bridge")
 
@@ -64,7 +65,7 @@ def settled_weight(samples, now: float, stable_s=settings.STABLE_S, tol=settings
 # ---- runtime state ---------------------------------------------------------
 @dataclass
 class Job:
-    kind: str                 # drop | pickup | takeout
+    kind: str                 # drop | pickup | takeout | maint (admin maintenance unlock: state is left alone)
     order_id: int
     compartment: int
     door: str
@@ -98,7 +99,7 @@ async def _flow(job: Job, result: str, **extra):
                                                               "compartment": job.compartment or None})
     await bus.publish("locker/event/flow", {"flow": job.kind, "order_id": job.order_id,
                                              "session_id": job.session_id, "compartment": job.compartment,
-                                             "result": result, **extra})
+                                             "door": job.door or None, "result": result, **extra})
 
 
 async def _set_comp(c: int, state: str, order_id: int | None):
@@ -191,6 +192,31 @@ async def on_request(_topic, m):
         await _inside_unlock("takeout" if t == "admin.takeout" else "pickup", o, m["request_id"],
                              admin_id=m.get("admin_id"))
 
+    elif t == "admin.unlock":   # maintenance: any door, still behind the interlock, compartment state untouched
+        c = int(m["door"][1])
+        job = Job("maint", 0, c, m["door"], m["request_id"], session_id=str(m.get("admin_id")))
+        if c in S.jobs:
+            return await _flow(job, "error", reason="busy")
+        await _unlock(job)
+
+    elif t == "admin.free":   # maintenance: the admin emptied the compartment by hand (clears a fault)
+        c, admin = m["compartment"], m.get("admin_id")
+        job = Job("maint", 0, c, "", m["request_id"], session_id=str(admin))
+        if c in S.jobs:
+            return await _flow(job, "error", reason="busy")
+        oid = await db.fetchval("SELECT order_id FROM compartments WHERE id = $1", c)
+        o = await db.fetchrow("UPDATE orders SET status = 'removed_by_admin', collected_at = now(), "
+                              "collected_method = 'admin', removed_by = $2 WHERE id = $1 AND status = 'stored' "
+                              "RETURNING user_id", oid, admin)
+        await _set_comp(c, "free", None)
+        if o:   # a parcel still waiting for pickup went to the front desk; a never-stored order keeps its code
+            await notify(o["user_id"], "takeout", "An admin took your parcel out of the locker",
+                         "Ask the front desk for it.", None, oid)
+            await _order_event(oid, "removed_by_admin", o["user_id"], c)
+            await publish_waiting()
+        channel("log", maint_card(f"Compartment {c} marked free", admin, oid))
+        await _flow(job, "freed")
+
     elif t == "admin.wipe":   # the API already emptied the tables; drop what only the bridge remembers
         S.jobs.clear()
         for c in (1, 2):
@@ -234,7 +260,10 @@ async def on_ack(_topic, m):
         return await _flow(job, "error", reason=m.get("reason") or "refused")
     if m["state"] == "unlocked" and m.get("request_id") == job.request_id:
         job.unlocked = True
-        if job.kind == "drop":
+        if job.kind == "maint":
+            channel("log", maint_card(f"Door {job.door} unlocked", job.session_id))
+            await _flow(job, "unlocked")
+        elif job.kind == "drop":
             await _set_comp(job.compartment, "unlocked_outside", job.order_id)
             await db.execute("UPDATE drop_sessions SET status = 'assigned', compartment = $2 WHERE id = $1",
                              job.session_id, job.compartment)
@@ -250,7 +279,9 @@ async def on_ack(_topic, m):
     elif m["state"] == "locked" and job.unlocked and not job.opened:
         # Node relocked by itself: the door was never opened within ttl_s.
         S.jobs.pop(job.compartment)
-        if job.kind == "drop":
+        if job.kind == "maint":
+            await _flow(job, "timeout")
+        elif job.kind == "drop":
             await _set_comp(job.compartment, "free", None)
             await db.execute("UPDATE drop_sessions SET status = 'timeout' WHERE id = $1", job.session_id)
             await _flow(job, "timeout")
@@ -292,6 +323,9 @@ async def on_telemetry(_topic, m):
 async def _check_done(job: Job, now: float):
     if job.closed_at is None or S.locks.get(job.door) != "locked":
         return
+    if job.kind == "maint":   # closed and relocked: done, whatever the scale says
+        S.jobs.pop(job.compartment)
+        return await _flow(job, "done")
     empty = await db.fetchval("SELECT empty_weight_g FROM compartments WHERE id = $1", job.compartment)
     w = settled_weight(S.samples[job.compartment], now)
     present = w is not None and w >= empty + settings.PRESENT_G

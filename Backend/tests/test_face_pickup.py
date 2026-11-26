@@ -130,6 +130,53 @@ def test_link_pickup_refused_by_interlock_sends_flow_error(rig):
     assert len(flow) == 1 and flow[0]["result"] == "error" and flow[0]["reason"] == "interlock"
 
 
+def test_admin_unlock_any_door_leaves_compartment_state(rig):
+    async def go():
+        await bridge.on_request("t", {"type": "admin.unlock", "door": "c2_out", "request_id": "m1", "admin_id": 2})
+        await on_ack("t", {"request_id": "m1", "door": "c2_out", "state": "unlocked", "ok": True})
+        await bridge.on_door("t", {"door": "c2_out", "closed": False})
+        await bridge.on_door("t", {"door": "c2_out", "closed": True})
+        await on_ack("t", {"request_id": None, "door": "c2_out", "state": "locked", "ok": True})
+        await bridge._check_done(bridge.S.jobs[2], 0)
+    asyncio.run(go())
+    assert rig.topics("locker/node/cmd")[0]["door"] == "c2_out"
+    assert [(f["flow"], f["result"], f["door"]) for f in rig.topics("locker/event/flow")] == \
+        [("maint", "unlocked", "c2_out"), ("maint", "done", "c2_out")]
+    assert not rig.topics("locker/event/compartment") and not bridge.S.jobs
+
+
+def test_admin_unlock_refused_while_busy_or_by_interlock(rig):
+    bridge.S.jobs[1] = Job("pickup", 9, 1, "c1_in", "r", user_id=7)
+    asyncio.run(bridge.on_request("t", {"type": "admin.unlock", "door": "c1_out", "request_id": "m1"}))
+    bridge.S.locks["c2_in"] = "unlocked"
+    asyncio.run(bridge.on_request("t", {"type": "admin.unlock", "door": "c2_out", "request_id": "m2"}))
+    assert not rig.topics("locker/node/cmd")
+    assert [f["reason"] for f in rig.topics("locker/event/flow")] == ["busy", "interlock"]
+
+
+def test_admin_free_removes_a_stored_parcel(rig, monkeypatch):
+    rig.row = {"user_id": 7}   # the UPDATE found a stored order
+    told = []
+
+    async def fetchval(sql, *a):
+        return 42
+
+    async def fetch(sql, *a):
+        return []
+
+    async def notify(*a):
+        told.append(a)
+    monkeypatch.setattr(bridge.db, "fetchval", fetchval)
+    monkeypatch.setattr(bridge.db, "fetch", fetch)
+    monkeypatch.setattr(bridge, "notify", notify)
+    asyncio.run(bridge.on_request("t", {"type": "admin.free", "compartment": 1, "request_id": "m1", "admin_id": 2}))
+    upd = [a for s, a in rig.sql if s.startswith("UPDATE orders SET status = 'removed_by_admin'")]
+    assert upd == [(42, 2)] and told and told[0][:2] == (7, "takeout")
+    assert rig.topics("locker/event/compartment") == [{"compartment": 1, "state": "free", "order_id": None}]
+    assert rig.topics("locker/event/order")[0]["status"] == "removed_by_admin"
+    assert rig.topics("locker/event/flow")[0]["result"] == "freed"
+
+
 def test_drop_start_refused_by_interlock_aborts_session(rig, monkeypatch):
     rig.row = {"id": 5, "user_id": 7}
 

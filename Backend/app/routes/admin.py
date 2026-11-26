@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 import asyncpg
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Path
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -54,9 +54,9 @@ def capture_progress(m: dict):
 
 
 # ---- helpers -------------------------------------------------------------------
-async def _audit(type: str, actor: dict, order_id: int | None = None, **detail):
-    await db.execute("INSERT INTO events (type, order_id, actor_id, detail) VALUES ($1, $2, $3, $4)",
-                     type, order_id, actor["id"], detail)
+async def _audit(type: str, actor: dict, order_id: int | None = None, compartment: int | None = None, **detail):
+    await db.execute("INSERT INTO events (type, order_id, compartment, actor_id, detail) VALUES ($1, $2, $3, $4, $5)",
+                     type, order_id, compartment, actor["id"], detail)
 
 
 async def _target(user_id: int, actor: dict) -> dict:
@@ -178,6 +178,37 @@ async def takeout(order_id: int, a: Admin):
     await _audit("admin.takeout", a, order_id)
     # Progress arrives on /events/admin as `takeout` events (unlocked, collected, error).
     return {"request_id": rid, "order_id": order_id}
+
+
+# ---- maintenance -------------------------------------------------------------------
+# Results arrive on /events/admin as `maint` events: unlocked, done, timeout, freed, or error + reason.
+MAINT_LOG = ["admin.unlock", "admin.free"]
+
+
+@router.get("/admin/maintenance")
+async def maintenance(_a: Admin):
+    return {"compartments": await db.fetch("SELECT * FROM v_locker_now ORDER BY compartment"),
+            "log": await db.fetch(
+                "SELECT e.ts, e.type, e.compartment, e.order_id, e.detail, coalesce(u.first_name, u.display_name) "
+                "AS by_name FROM events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.type = ANY($1::text[]) "
+                "ORDER BY e.ts DESC LIMIT 30", MAINT_LOG)}
+
+
+@router.post("/admin/doors/{door}/unlock", status_code=202)
+async def maint_unlock(door: Literal["c1_out", "c1_in", "c2_out", "c2_in"], a: Admin):
+    """Any door, for maintenance. The bridge still refuses unless the compartment's other door is closed and locked."""
+    rid = await _request("admin.unlock", door=door, admin_id=a["id"])
+    await _audit("admin.unlock", a, compartment=int(door[1]), door=door)
+    return {"request_id": rid}
+
+
+@router.post("/admin/compartments/{compartment}/free", status_code=202)
+async def maint_free(compartment: Annotated[int, Path(ge=1, le=2)], a: Admin):
+    """Mark a compartment empty (clears a fault). A parcel still stored there becomes removed_by_admin."""
+    order_id = await db.fetchval("SELECT order_id FROM compartments WHERE id = $1", compartment)
+    rid = await _request("admin.free", compartment=compartment, admin_id=a["id"])
+    await _audit("admin.free", a, order_id, compartment)
+    return {"request_id": rid}
 
 
 # ---- users -----------------------------------------------------------------------
@@ -416,6 +447,6 @@ async def health(_a: Admin):
 
 @router.get("/events/admin", response_class=EventSourceResponse)
 async def admin_events(_a: Admin):
-    """SSE: alert, alert_acked, compartment, order, takeout."""
+    """SSE: alert, alert_acked, compartment, order, takeout, maint."""
     async for ev in sse.stream("admin"):
         yield ev
