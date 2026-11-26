@@ -42,8 +42,8 @@ Arduino IDE works too: open `node_firmware/node_firmware.ino`, pick
 *ESP32S3 Dev Module*. Tested on ESP32 core 3.3.11; the LEDC calls are guarded
 for core 2.x as well.
 
-**Read [`setup.md`](setup.md) §8 before the first flash.** Three of the four
-latch angles are still placeholders, and flashing as-is drives a servo against
+**Read [`setup.md`](setup.md) §8 before the first flash.** All four latch
+angle pairs are still placeholders, and flashing as-is drives a servo against
 its end stop. Take the bolt arms off until the angles are right.
 
 ## Tests
