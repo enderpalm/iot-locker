@@ -202,12 +202,18 @@ async def maint_unlock(door: Literal["c1_out", "c1_in", "c2_out", "c2_in"], a: A
     return {"request_id": rid}
 
 
+class FreeIn(BaseModel):
+    parcel: bool = False   # a fault only: true = the admin found the unconfirmed drop's parcel and took it out
+
+
 @router.post("/admin/compartments/{compartment}/free", status_code=202)
-async def maint_free(compartment: Annotated[int, Path(ge=1, le=2)], a: Admin):
-    """Mark a compartment empty (clears a fault). A parcel still stored there becomes removed_by_admin."""
+async def maint_free(compartment: Annotated[int, Path(ge=1, le=2)], a: Admin, body: FreeIn | None = None):
+    """Mark a compartment empty (clears a fault). A stored parcel, or a fault's parcel with parcel=true, becomes
+    removed_by_admin; a fault found empty keeps its order open. The owner is told either way."""
+    parcel = bool(body and body.parcel)
     order_id = await db.fetchval("SELECT order_id FROM compartments WHERE id = $1", compartment)
-    rid = await _request("admin.free", compartment=compartment, admin_id=a["id"])
-    await _audit("admin.free", a, order_id, compartment)
+    rid = await _request("admin.free", compartment=compartment, admin_id=a["id"], parcel=parcel)
+    await _audit("admin.free", a, order_id, compartment, parcel=parcel)
     return {"request_id": rid}
 
 

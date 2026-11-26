@@ -76,9 +76,14 @@ async def mention(user_id) -> str:
     return f"<@{did}>" if did else f"#{user_id}"
 
 
-def maint_card(what: str, admin: str, order_id: int | None = None) -> dict:
+OUTCOMES = {"removed": "Parcel taken to the front desk, owner told", "stored": "Parcel found inside: stored, owner told",
+            "not_delivered": "Found empty: order still open, owner told"}
+
+
+def maint_card(what: str, admin: str, order_id: int | None = None, outcome: str | None = None) -> dict:
     fields = [_field("Admin", admin)] + ([_field("Order", f"#{order_id}")] if order_id else [])
-    return {"title": f"🔧 {what}", "description": "Maintenance", "color": AMBER, "fields": fields}
+    return {"title": f"🔧 {what}", "description": OUTCOMES.get(outcome, "Maintenance"), "color": AMBER,
+            "fields": fields}
 
 
 def ack_all_card(count: int, admin: str) -> dict:

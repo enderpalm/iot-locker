@@ -205,18 +205,18 @@ async def on_request(_topic, m):
         job = Job("maint", 0, c, "", m["request_id"], session_id=str(admin))
         if c in S.jobs:
             return await _flow(job, "error", reason="busy")
-        oid = await db.fetchval("SELECT order_id FROM compartments WHERE id = $1", c)
-        o = await db.fetchrow("UPDATE orders SET status = 'removed_by_admin', collected_at = now(), "
-                              "collected_method = 'admin', removed_by = $2 WHERE id = $1 AND status = 'stored' "
-                              "RETURNING user_id", oid, admin)
-        await _set_comp(c, "free", None)
-        if o:   # a parcel still waiting for pickup went to the front desk; a never-stored order keeps its code
-            await notify(o["user_id"], "takeout", "An admin took your parcel out of the locker",
-                         "Ask the front desk for it.", None, oid)
-            await _order_event(oid, "removed_by_admin", o["user_id"], c)
-            await publish_waiting()
-        channel("log", maint_card(f"Compartment {c} marked free", await mention(admin), oid))
-        await _flow(job, "freed")
+        comp = await db.fetchrow("SELECT state, order_id FROM compartments WHERE id = $1", c)
+        oid, outcome = comp["order_id"], None
+        # A stored parcel, or one an unconfirmed drop left inside (parcel=true), goes to the front desk.
+        # An unconfirmed drop the admin found empty: the order stays open for the courier to try again.
+        if oid and (comp["state"] == "stored" or m.get("parcel")):
+            outcome = await _admin_removed(oid, c, admin)
+        else:
+            await _set_comp(c, "free", None)
+            if oid and comp["state"] == "fault":
+                outcome = await _not_delivered(oid)
+        channel("log", maint_card(f"Compartment {c} marked free", await mention(admin), oid, outcome))
+        await _flow(job, "freed", order=outcome)
 
     elif t == "admin.wipe":   # the API already emptied the tables; drop what only the bridge remembers
         S.jobs.clear()
@@ -324,15 +324,15 @@ async def on_telemetry(_topic, m):
 async def _check_done(job: Job, now: float):
     if job.closed_at is None or S.locks.get(job.door) != "locked":
         return
-    if job.kind == "maint":   # closed and relocked: done, whatever the scale says
-        S.jobs.pop(job.compartment)
-        return await _flow(job, "done")
-    empty = await db.fetchval("SELECT empty_weight_g FROM compartments WHERE id = $1", job.compartment)
+    comp = await db.fetchrow("SELECT state, order_id, empty_weight_g FROM compartments WHERE id = $1", job.compartment)
+    empty = comp["empty_weight_g"]
     w = settled_weight(S.samples[job.compartment], now)
     present = w is not None and w >= empty + settings.PRESENT_G
     gone = w is not None and abs(w - empty) < settings.PRESENT_G
     waited = now - job.closed_at > NO_WEIGHT_AFTER_S
 
+    if job.kind == "maint":
+        return await _maint_done(job, comp, w, present, gone, waited)
     if job.kind == "drop":
         if present:
             S.jobs.pop(job.compartment)
@@ -400,6 +400,57 @@ async def _collected(job: Job):
         channel("log", freed_card(job.order_id, job.compartment, float(o["secs"] or 0), job.kind == "takeout"))
     await _flow(job, "collected")
     await publish_waiting()
+
+
+# ---- maintenance: what happened to the order in the compartment ---------------
+async def _maint_done(job: Job, comp, w, present: bool, gone: bool, waited: bool):
+    """Closed and relocked after a maintenance unlock. If the compartment holds an order, the scale tells what
+    the admin did: took a stored parcel out, or found an unconfirmed drop's parcel inside, or found it empty.
+    No settled reading within NO_WEIGHT_AFTER_S: the order is left as it was."""
+    oid = comp["order_id"]
+    if oid and w is None and not waited:
+        return   # wait for the scale
+    S.jobs.pop(job.compartment)
+    outcome = None
+    if oid and comp["state"] == "stored" and gone:
+        outcome = await _admin_removed(oid, job.compartment, int(job.session_id))
+    elif oid and comp["state"] == "fault" and present:
+        await _stored(Job("drop", oid, job.compartment, job.door, job.request_id), w)
+        outcome = "stored"
+    elif oid and comp["state"] == "fault" and gone:
+        await _set_comp(job.compartment, "free", None)
+        outcome = await _not_delivered(oid)
+    if outcome:
+        channel("log", maint_card(f"Compartment {job.compartment}: order resolved", await mention(job.session_id),
+                                  oid, outcome))
+    await _flow(job, "done", order=outcome)
+
+
+async def _admin_removed(oid: int, c: int, admin) -> str | None:
+    """An admin took the parcel out by hand: it waits at the front desk, and its owner is told."""
+    o = await db.fetchrow("UPDATE orders SET status = 'removed_by_admin', compartment = $3, collected_at = now(), "
+                          "collected_method = 'admin', removed_by = $2 WHERE id = $1 "
+                          "AND status IN ('stored', 'created') RETURNING user_id", oid, admin, c)
+    await _set_comp(c, "free", None)
+    if not o:
+        return None
+    await _log("removed_by_admin", oid, c, admin, method="maintenance")
+    await notify(o["user_id"], "takeout", "An admin took your parcel out of the locker",
+                 "Ask the front desk for it.", None, oid)
+    await _order_event(oid, "removed_by_admin", o["user_id"], c)
+    await publish_waiting()
+    return "removed"
+
+
+async def _not_delivered(oid: int) -> str | None:
+    """An unconfirmed drop turned out empty: the order stays open with its code, and its owner is told."""
+    uid = await db.fetchval("SELECT user_id FROM orders WHERE id = $1 AND status = 'created'", oid)
+    if not uid:
+        return None
+    await notify(uid, "alert", "Your parcel was not delivered",
+                 "The compartment was empty after the courier's drop-off. The courier can try again with the same code.",
+                 None, oid)
+    return "not_delivered"
 
 
 # ---- status, alerts, gateway readings --------------------------------------
