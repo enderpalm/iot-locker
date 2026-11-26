@@ -553,7 +553,7 @@ type Dash = {
   history_days: number
   alerts_by_type: { day: string; type: string; alerts: number }[]
 }
-const RANGES = [['6h', '6 h'], ['24h', '24 h'], ['7d', '7 d'], ['30d', '30 d']]
+const RANGES = [['1h', '1 h'], ['6h', '6 h'], ['24h', '24 h'], ['7d', '7 d'], ['30d', '30 d']]
 const COMP_COLOUR = ['var(--fire)', 'var(--sky)']
 const METHODS: [string, string, string][] = [['face', 'Face', 'var(--green)'], ['link', 'Link', 'var(--sky)'], ['admin', 'Admin', 'var(--ember)']]
 const DOOR_STATES: [string, string][] = [['Open', 'var(--danger)'], ['Closed', 'var(--ember)'], ['Locked', 'var(--green)']]   // index = state
