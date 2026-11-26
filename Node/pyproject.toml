@@ -1,0 +1,9 @@
+[project]
+name = "vault-node"
+version = "0.1.0"
+description = "Tooling for the Anti-Fanum Tax Vault ESP32-S3 node: PlatformIO to build and flash, pytest for the codec tests"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest", "platformio"]

@@ -15,7 +15,7 @@ Two kinds of check live here:
 
 Stdlib only, no hardware, no board:
 
-    uv run --with pytest pytest Node/tests -q
+    uv run pytest tests -q    # from Node/
 """
 import binascii, random, re, struct
 from pathlib import Path

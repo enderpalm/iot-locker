@@ -1,0 +1,11 @@
+# Python (uv)
+.venv/
+__pycache__/
+.pytest_cache/
+
+# PlatformIO
+.pio/
+.vscode/
+
+# Arduino IDE / arduino-cli exported binaries
+build/

@@ -30,7 +30,8 @@ These rules add to the root `CLAUDE.md`. Read `README.md` for the layout and
   detached. Keep it that way: four SG90s holding position browns out a rail.
 
 ## Before you commit
-- `uv run --with pytest pytest Node/tests -q` from the repo root.
+- `uv run pytest tests -q` from `Node/`. The tools live in `pyproject.toml`;
+  `uv sync` installs them into `.venv/`. Build with `uv run pio run`.
 - The tests read constants straight out of the `.ino` and compare them with
   `Gateway/node.py`. If you change a frame type, payload length, result code,
   alert code or shared timing, you are changing the contract: update

@@ -22,6 +22,7 @@ checked against them by the tests below.
 | `setup.md` | wiring and bring-up, step by step, with the pin table (Thai). |
 | `tools/` | bring-up sketches for reed switches, all sensors, and the servos. Not shipped. |
 | `tests/test_codec.py` | the part's tests. No hardware needed. |
+| `pyproject.toml`, `uv.lock` | the dev tools (PlatformIO, pytest), installed into `.venv/` by `uv sync`. |
 
 ## The interface to the Pi
 
@@ -33,9 +34,13 @@ the log while the protocol runs. Full wiring, including the Pi side and the
 
 ## Build and flash
 
+Run these from `Node/`. `uv sync` installs PlatformIO into `.venv/` the first
+time; after that, `uv run` uses it.
+
 ```sh
-pio run -e usb  -t upload && pio device monitor   # native USB socket (marked USB)
-pio run -e uart -t upload && pio device monitor   # USB-UART socket (marked UART)
+uv sync
+uv run pio run -e usb  -t upload && uv run pio device monitor   # native USB socket (marked USB)
+uv run pio run -e uart -t upload && uv run pio device monitor   # USB-UART socket (marked UART)
 ```
 
 Arduino IDE works too: open `node_firmware/node_firmware.ino`, pick
@@ -49,7 +54,7 @@ its end stop. Take the bolt arms off until the angles are right.
 ## Tests
 
 ```sh
-uv run --with pytest pytest Node/tests -q    # from the repo root, 15 tests
+uv run pytest tests -q    # from Node/, 15 tests
 ```
 
 They check the COBS + CRC codec against the frame examples in `../protocol.md`
