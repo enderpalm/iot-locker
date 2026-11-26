@@ -595,6 +595,56 @@ def test_uart_servo_calibration_frame_roundtrip_and_persist():
         sim.close()
 
 
+def test_empty_courier_drop_suppresses_door_events_so_bridge_resets_to_free():
+    """Closing *_out with < 20 g sends only ack(locked) (no door events) so unmodified cloud bridge resets to free."""
+    from datetime import UTC, datetime
+
+    sim, link = dev.open_virtual_esp32(start_threads=True)
+    sent = []
+
+    async def go():
+        gw = gateway.Gateway()
+        gw.client = object()
+        async def pub(topic, payload, **_): sent.append((topic, payload))
+        gw.pub = pub
+        n = gateway.Node(link)
+        for _ in range(30):
+            if link.last_state is not None:
+                break
+            await asyncio.sleep(0.02)
+        await n.tick(gw, 10.0)
+        # 1. Empty drop: unlock c1_out, open & close with 0 g -> only ack(locked), NO door events!
+        await n.on_cmd(gw, {"request_id": "d1", "cmd": "unlock", "door": "c1_out", "ttl_s": 60, "ts": datetime.now(UTC).isoformat()})
+        sim.set_door(0, False)
+        sim.set_door(0, True)
+        await asyncio.sleep(0.15)
+        sent.clear()
+        await n.tick(gw, 11.0)
+        assert not any(t == "locker/node/door" for t, _ in sent)
+        await n.tick(gw, 12.6)
+        assert not any(t == "locker/node/door" for t, _ in sent)
+        assert any(t == "locker/node/ack" and p["state"] == "locked" for t, p in sent)
+
+        # 2. Real drop: unlock c1_out, open, put 500 g, close -> flushes BOTH door events + ack(locked)!
+        await n.on_cmd(gw, {"request_id": "d2", "cmd": "unlock", "door": "c1_out", "ttl_s": 60, "ts": datetime.now(UTC).isoformat()})
+        sim.set_door(0, False)
+        sim.set_weight(0, 500)
+        sim.set_door(0, True)
+        await asyncio.sleep(0.15)
+        sent.clear()
+        await n.tick(gw, 20.0)
+        await n.tick(gw, 21.6)
+        doors = [p["closed"] for t, p in sent if t == "locker/node/door"]
+        assert doors == [False, True]
+        assert any(t == "locker/node/ack" and p["state"] == "locked" for t, p in sent)
+
+    try:
+        asyncio.run(go())
+    finally:
+        sim.close()
+
+
+
 
 
 

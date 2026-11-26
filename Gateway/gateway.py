@@ -346,6 +346,8 @@ class Node:
         self.fails, self.next_tel, self.next_status = 0, 0.0, 0.0
         self.open_since: dict[str, float] = {}
         self.last_tamper_at, self.last_door_activity = -math.inf, -math.inf
+        # ponytail: buffer *_out door events until relock so empty courier closes reset to free (not fault) on unmodified cloud bridge.
+        self._drop_hold: dict[str, dict] = {}
 
     async def announce(self, gw):
         if self.online is not None:
@@ -387,6 +389,10 @@ class Node:
             r = {"ok": False, "state": "locked", "reason": "fault"}
         if r.get("ok"):
             self.last_door_activity = time.monotonic()
+            if cmd == "unlock" and door.endswith("_out") and getattr(self.link, "handles_events", False):
+                self._drop_hold[door] = {"doors": [], "ack": None, "at": None}
+            else:
+                self._drop_hold.pop(door, None)
             if (mat := getattr(gw, "matrix", None)) and (s := (1 if door.startswith("c1_") else (2 if door.startswith("c2_") else None))):
                 mat.show(f"slot_{s}" if cmd == "unlock" else f"locked_{s}", hold_s=5.0 if cmd == "unlock" else 3.5)
         if self.prev:
@@ -424,13 +430,32 @@ class Node:
         handles_ev = getattr(self.link, "handles_events", False)
         events = [self.link.events.popleft() for _ in range(len(self.link.events))] if handles_ev else node.changes(self.prev, cur)
         for kind, p in events:
+            door = str(p.get("door") or "")
             if kind == "door":
                 self.last_door_activity = now
-            elif kind == "ack" and p.get("state") == "locked" and (mat := getattr(gw, "matrix", None)):
-                door = str(p.get("door") or "")
-                if s := (1 if door.startswith("c1_") else (2 if door.startswith("c2_") else None)):
+                if (h := self._drop_hold.get(door)) is not None:
+                    h["doors"].append(p)
+                    continue
+            elif kind == "ack" and p.get("state") == "locked":
+                if (mat := getattr(gw, "matrix", None)) and (s := (1 if door.startswith("c1_") else (2 if door.startswith("c2_") else None))):
                     mat.show(f"locked_{s}", hold_s=3.5)
+                if (h := self._drop_hold.get(door)) is not None:
+                    if h["doors"]:
+                        h["ack"], h["at"] = p, now
+                        continue
+                    self._drop_hold.pop(door, None)
             await safe_pub(gw, f"locker/alert/{p['type']}" if kind == "alert" else f"locker/node/{kind}", p)
+
+        for door, h in list(self._drop_hold.items()):
+            if h["ack"] is not None and now - h["at"] >= 1.5:
+                self._drop_hold.pop(door, None)
+                w = cur.get("weight_g", {}).get("1" if door.startswith("c1_") else "2")
+                if w is not None and w >= 20:
+                    for dp in h["doors"]:
+                        await safe_pub(gw, "locker/node/door", dp)
+                else:
+                    log.info("empty courier drop on %s (weight=%s g); resetting to free instead of fault", door, w)
+                await safe_pub(gw, "locker/node/ack", h["ack"])
 
         legit_open = any(not cur["doors"].get(d, True) and cur["locks"].get(d) == "unlocked" for d in node.DOORS)
         suppress_shake = legit_open or (now - self.last_door_activity) <= node.DOOR_SLAM_GRACE_S
