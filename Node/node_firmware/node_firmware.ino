@@ -69,7 +69,7 @@ static const uint32_t LOADCELL_STALE_MS = 1000; // no sample for this long = fau
 
 // ---- servo pulse range ----
 static const uint32_t SERVO_HZ = 50;
-static const uint8_t SERVO_BITS = 16;
+static const uint8_t SERVO_BITS = 14;   // ESP32-S3 LEDC maximum; 16 makes ledcSetup fail silently
 static const uint32_t SERVO_PERIOD_US = 1000000UL / SERVO_HZ;
 static const uint32_t SERVO_MIN_US = 544, SERVO_MAX_US = 2400;
 

@@ -68,7 +68,7 @@ static int step = 5;
 
 // ---------------------------------------------------------------- pwm core ---
 static const uint32_t SERVO_HZ = 50;
-static const uint8_t SERVO_BITS = 16;
+static const uint8_t SERVO_BITS = 14;   // ESP32-S3 LEDC maximum; 16 makes ledcSetup fail silently
 static const uint32_t PERIOD_US = 1000000UL / SERVO_HZ;   // 20000
 static uint32_t minUs = 544, maxUs = 2400;                // tune with 'r'
 
