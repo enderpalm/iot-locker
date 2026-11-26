@@ -684,6 +684,10 @@ dialog.sheet[open] { animation: pop .3s var(--spring); }
 /* Admin dashboard: plain inline SVG charts */
 .chart { display: block; width: 100%; height: auto; overflow: visible; margin-top: 12px; }
 .chart text { font: 700 11px var(--font-body); fill: var(--muted); }
+.chart .hit { fill: currentColor; opacity: 0; }
+.chart .hit:hover { opacity: .08; }
+.chart .bar:hover rect, .chart circle:hover { opacity: .65; }
+.hbar i:hover { filter: brightness(1.15); }
 .big { font: 900 2.2rem/1 var(--font-display); letter-spacing: -.03em; margin-top: 12px; }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: .8rem; font-weight: 700; color: var(--muted); }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
