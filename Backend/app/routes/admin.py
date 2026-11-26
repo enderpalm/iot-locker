@@ -314,6 +314,16 @@ async def ack_alert(alert_id: int, a: Admin):
     return r
 
 
+@router.post("/admin/alerts/ack-all")
+async def ack_all_alerts(a: Admin):
+    ids = [r["id"] for r in await db.fetch("UPDATE alerts SET acked_by = $1, acked_at = now() "
+                                           "WHERE acked_at IS NULL RETURNING id", a["id"])]
+    if ids:
+        sse.push("admin", "alert_acked", {"ids": ids})
+        await _audit("admin.ack_all", a, count=len(ids))
+    return {"acked": len(ids)}
+
+
 # ---- invites ---------------------------------------------------------------------
 @router.post("/admin/invites", status_code=201)
 async def create_invite(a: Admin):
