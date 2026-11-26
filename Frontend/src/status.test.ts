@@ -1,7 +1,17 @@
 // Run with `npm test` (Node's built-in runner, no test framework).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ago, appPath, timeLabel, uiStatus, untilLabel, when, type Order, personName, healthChip, compartmentView, alertLabel, inviteChip, kg, hoursLeft, niceMax, tickLabel, duration, median, doorRuns } from './status.ts'
+import { ago, appPath, timeLabel, uiStatus, untilLabel, when, type Order, personName, healthChip, compartmentView, alertLabel, inviteChip, kg, hoursLeft, niceMax, daySlots, tickLabel, duration, median, doorRuns } from './status.ts'
+
+test('history axis: one slot per day, labels centred on their day, Today kept', () => {
+  const day0 = new Date(2026, 10, 20).getTime()
+  const week = daySlots(day0, 7, 500)
+  assert.deepEqual(week.ticks, [[0.5, '20 Nov'], [1.5, '21 Nov'], [2.5, '22 Nov'], [3.5, '23 Nov'], [4.5, '24 Nov'], [5.5, '25 Nov'], [6.5, 'Today']])
+  assert.equal(week.start(6), new Date(2026, 10, 26).getTime())
+  assert.equal(week.at(new Date(2026, 10, 23, 12).getTime()), 3.5)   // noon sits mid-slot, under its label
+  const month = daySlots(day0, 30, 500)
+  assert.equal(month.ticks.length, 8); assert.deepEqual(month.ticks.at(-1), [29.5, 'Today'])
+})
 
 test('dashboard helpers', () => {
   assert.deepEqual([niceMax(0), niceMax(0.3), niceMax(1420), niceMax(5), niceMax(6)], [1, 0.5, 2000, 5, 10])

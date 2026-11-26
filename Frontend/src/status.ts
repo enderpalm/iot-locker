@@ -95,6 +95,16 @@ export const tickLabel = (t: number, spanMs: number) => {
   return spanMs < 2 * 864e5 ?`${pad(d.getHours())}:${pad(d.getMinutes())}` : `${d.getDate()} ${d.toLocaleString('en', { month: 'short' })}`
 }
 
+/** The history axis: `n` locker days from `day0` (a local midnight), today last. x is in slots (day i spans
+ * i..i+1), so a bar or a dot sits over its own day's label. Labels thin out to fit a `w`-wide chart, keeping Today. */
+export function daySlots(day0: number, n: number, w: number) {
+  const start = (i: number) => { const d = new Date(day0); d.setDate(d.getDate() + i); return d.getTime() }   // DST-safe
+  const every = Math.ceil(n / (w >= 1000 ? 15 : 8))
+  const ticks: [number, string][] = Array.from({ length: n }, (_, i) => i).filter(i => (n - 1 - i) % every === 0)
+    .map(i => [i + .5, i === n - 1 ? 'Today' : `${new Date(start(i)).getDate()} ${new Date(start(i)).toLocaleString('en', { month: 'short' })}`])
+  return { start, ticks, at: (t: number) => (t - day0) / 864e5 }   // `at`: a moment -> its position in slots
+}
+
 /** 250 -> "4 h 10 m", 45 -> "45 m", 3000 -> "2 d 2 h". */
 export function duration(min: number): string {
   const m = Math.round(min)

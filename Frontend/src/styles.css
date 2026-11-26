@@ -685,9 +685,18 @@ dialog.sheet[open] { animation: pop .3s var(--spring); }
 .chart { display: block; width: 100%; height: auto; overflow: visible; margin-top: 12px; }
 .chart text { font: 700 11px var(--font-body); fill: var(--muted); }
 .chart .hit { fill: currentColor; opacity: 0; }
-.chart .hit:hover { opacity: .08; }
-.chart .bar:hover rect, .chart circle:hover { opacity: .65; }
+.chart .hit:hover, .chart .bar:hover .hit { opacity: .06; }
+.chart .bar:hover rect:not(.hit), .chart circle:hover { opacity: .65; }
 .hbar i:hover { filter: brightness(1.15); }
+/* Hover card for the charts: value first and strong, the series name after, keyed by a short line in its colour */
+.tip-host { position: relative; }
+.chart-tip { position: absolute; z-index: 5; pointer-events: none; padding: 10px 12px; border-radius: 12px; background: var(--surface);
+  border: var(--border); box-shadow: 0 8px 24px rgba(36, 33, 29, .14); font-size: .85rem; white-space: nowrap; }
+.chart-tip-head { color: var(--muted); font-weight: 800; font-size: .78rem; margin-bottom: 4px; }
+.chart-tip-row { display: flex; align-items: center; gap: 8px; line-height: 1.6; }
+.chart-tip-row i { width: 12px; height: 3px; border-radius: 2px; flex: none; }
+.chart-tip-row b { font-variant-numeric: tabular-nums; color: var(--text); }
+.chart-tip-row span { color: var(--muted); }
 .big { font: 900 2.2rem/1 var(--font-display); letter-spacing: -.03em; margin-top: 12px; }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: .8rem; font-weight: 700; color: var(--muted); }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }

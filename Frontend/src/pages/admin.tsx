@@ -1,10 +1,10 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent as PEvent, type ReactNode } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
 import { Activity, AlertTriangle, BarChart3, CheckCheck, Clock, Copy, Eraser, LayoutGrid, Link2, Lock, LockOpen, MessageSquare, Package, RefreshCw, ScanFace, Users, Wrench } from 'lucide-react'
 import { API, api, events, useMe, useMode } from '../api'
 import { Broc, Locker, type DoorState } from '../art'
 import { Banner, Button, Chip, Dialog, Dots, Empty, toast } from '../ui'
-import { ago, alertLabel, compartmentView, doorRuns, duration, healthChip, hoursLeft, inviteChip, kg, median, niceMax, personName, tickLabel, untilLabel, type Person } from '../status'
+import { ago, alertLabel, compartmentView, daySlots, doorRuns, duration, healthChip, hoursLeft, inviteChip, kg, median, niceMax, personName, tickLabel, untilLabel, type Person } from '../status'
 
 type Role = 'superadmin' | 'admin' | 'recipient'
 type Alert = { id: number; type: string; door: string | null; detail: string | null; created_at: string; acked_at: string | null }
@@ -550,6 +550,7 @@ type Dash = {
   pickup_wait: { ts: string; method: string; wait_minutes: number }[]
   pickup_method: { method: string; pickups: number }[]
   failed_face: { day: string; failed: number }[]
+  history_days: number
   alerts_by_type: { day: string; type: string; alerts: number }[]
 }
 const RANGES = [['6h', '6 h'], ['24h', '24 h'], ['7d', '7 d'], ['30d', '30 d']]
@@ -570,39 +571,70 @@ const path = (pts: [number, number][]) => 'M' + pts.map(p => p.join(',')).join('
 const when = (t: number) => new Date(t).toLocaleString('en', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const dayName = (t: number) => new Date(t).toLocaleDateString('en', { weekday: 'short', day: 'numeric', month: 'short' })
 
-/** Invisible full-height columns, one per time bucket: hovering one highlights it and shows `tip(t)`.
- * ponytail: native SVG <title> tooltips (no touch support); a custom tooltip if phones need it */
-function Hits({ ts, bucket, max, x, y, tip }: { ts: number[]; bucket: number; max: number; x: (t: number) => number; y: (v: number) => number; tip: (t: number) => string }) {
-  return <>{ts.map(t => { const w = Math.max(3, x(t + bucket) - x(t)); return <rect key={t} className="hit" x={x(t) - w / 2} width={w} y={y(max)} height={y(0) - y(max)}><title>{tip(t)}</title></rect> })}</>
+/** Hover card: a heading, then one row per series - value first, name after, a short key in the series colour. */
+type Tip = { head: string; rows: [value: string, name: string, colour?: string][] }
+type Hover = (tip: Tip) => { onPointerMove: (e: PEvent) => void; onPointerDown: (e: PEvent) => void; onPointerLeave: (e: PEvent) => void }
+
+/** Positions one hover card inside itself. A mouse hides it on leave; a tap keeps it until a tap elsewhere. */
+function TipHost({ children }: { children: (hover: Hover) => ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [t, setT] = useState<(Tip & { x: number; y: number; flip: boolean }) | null>(null)
+  useEffect(() => {
+    if (!t) return
+    const away = (e: Event) => { if (!ref.current?.contains(e.target as Node)) setT(null) }
+    document.addEventListener('pointerdown', away)
+    return () => document.removeEventListener('pointerdown', away)
+  }, [t])
+  const show = (tip: Tip) => (e: PEvent) => {
+    const b = ref.current!.getBoundingClientRect(), x = e.clientX - b.left
+    setT({ ...tip, x, y: e.clientY - b.top, flip: x > b.width / 2 })
+  }
+  const hover: Hover = tip => ({ onPointerMove: show(tip), onPointerDown: show(tip), onPointerLeave: e => { if (e.pointerType === 'mouse') setT(null) } })
+  return <div ref={ref} className="tip-host">{children(hover)}
+    {t && <div className="chart-tip" role="tooltip" style={{ left: t.x, top: t.y, transform: `translate(${t.flip ? 'calc(-100% - 14px)' : '14px'}, -50%)` }}>
+      <div className="chart-tip-head">{t.head}</div>
+      {t.rows.map(([v, n, c], i) => <div key={i} className="chart-tip-row"><i style={{ background: c ?? 'transparent' }} /><b>{v}</b><span>{n}</span></div>)}
+    </div>}</div>
 }
 
-/** Axes, gridlines and time ticks; `children` draws with the x (time) and y (value) scales. */
-function Chart({ from, to, max, unit = '', w = 500, h = 170, label, children }: {
-  from: number; to: number; max: number; unit?: string; w?: number; h?: number; label: string
-  children: (x: (t: number) => number, y: (v: number) => number) => ReactNode
+/** Invisible full-height columns, one per time bucket: hovering one highlights it and shows its card. */
+function Hits({ ts, bucket, max, x, y, tip, hover }: { ts: number[]; bucket: number; max: number; x: (t: number) => number; y: (v: number) => number; tip: (t: number) => Tip; hover: Hover }) {
+  return <>{ts.map(t => { const w = Math.max(3, x(t + bucket) - x(t)); return <rect key={t} className="hit" x={x(t) - w / 2} width={w} y={y(max)} height={y(0) - y(max)} {...hover(tip(t))} /> })}</>
+}
+
+/** Axes, gridlines and x ticks (default: quarters of a time range); `children` draws with the scales. */
+function Chart({ from, to, max, unit = '', w = 500, h = 170, label, ticks, children }: {
+  from: number; to: number; max: number; unit?: string; w?: number; h?: number; label: string; ticks?: [number, string][]
+  children: (x: (t: number) => number, y: (v: number) => number, hover: Hover) => ReactNode
 }) {
   const L = 44, B = 22, T = 6
   const x = (t: number) => L + (w - L) * (t - from) / (to - from), y = (v: number) => h - B - (h - B - T) * v / max
-  return (
+  const xt: [number, string, string][] = ticks ? ticks.map(([t, l]) => [t, l, 'middle'])
+    : [0, 1, 2, 3, 4].map(i => { const t = from + (to - from) * i / 4; return [t, i === 4 ? 'now' : tickLabel(t, to - from), ['start', 'middle', 'middle', 'middle', 'end'][i]] })
+  return <TipHost>{hover => (
     <svg className="chart" viewBox={`0 0 ${w} ${h}`} role="img" aria-label={label}>
       {[0, 1, 2, 3, 4].map(i => <g key={i}>
         <line x1={L} x2={w} y1={y(max * i / 4)} y2={y(max * i / 4)} stroke="var(--line)" strokeDasharray={i ? '3 4' : undefined} />
         <text x={0} y={y(max * i / 4) + 4}>{Number((max * i / 4).toPrecision(3))}{unit}</text>
       </g>)}
-      {[0, 1, 2, 3, 4].map(i => { const t = from + (to - from) * i / 4; return <text key={`t${i}`} x={x(t)} y={h - 4} textAnchor={['start', 'middle', 'middle', 'middle', 'end'][i]}>{i === 4 ? 'now' : tickLabel(t, to - from)}</text> })}
-      {children(x, y)}
-    </svg>
-  )
+      {xt.map(([t, l, anchor]) => <text key={t} x={x(t)} y={h - 4} textAnchor={anchor}>{l}</text>)}
+      {children(x, y, hover)}
+    </svg>)}</TipHost>
 }
 
 /** Stacked daily bars. `days` maps a day's start (ms) to its stack, bottom first: [value, colour, name]. */
-function DayBars({ from, to, days, label, w }: { from: number; to: number; days: Map<number, [number, string, string][]>; label: string; w?: number }) {
+function DayBars({ day0, n, days, label, w = 500 }: { day0: number; n: number; days: Map<number, [number, string, string][]>; label: string; w?: number }) {
   const max = countMax(Math.max(0, ...[...days.values()].map(s => sum(s.map(([v]) => v)))))
-  return <Chart from={from} to={to} max={max} label={label} w={w}>{(x, y) => [...days].map(([d, stack]) => {
+  const { start, ticks } = daySlots(day0, n, w)
+  return <Chart from={0} to={n} max={max} label={label} w={w} ticks={ticks}>{(x, y, hover) => [...days].map(([d, stack]) => {
+    const i = Math.round((d - day0) / DAY)   // whole days from the first slot, whatever the viewer's time zone
+    if (i < 0 || i >= n) return null
     let top = 0
-    const bw = x(d + DAY) - x(d)
-    return <g key={d} className="bar"><title>{`${dayName(d)}\n${stack.map(([v, , n]) => `${n}: ${v}`).join('\n')}`}</title>
-      {stack.map(([v, c], j) => { top += v; return <rect key={j} x={x(d) + bw * .18} width={bw * .64} y={y(top)} height={y(top - v) - y(top)} rx={2} fill={c} /> })}</g>
+    const bw = x(i + 1) - x(i), total = sum(stack.map(([v]) => v))
+    const rows: Tip['rows'] = [...stack].reverse().map(([v, c, name]) => [String(v), name, c])
+    return <g key={d} className="bar" {...hover({ head: dayName(start(i)), rows: stack.length > 1 ? [...rows, [String(total), 'Total']] : rows })}>
+      <rect className="hit" x={x(i)} width={bw} y={y(max)} height={y(0) - y(max)} />
+      {stack.map(([v, c], j) => { top += v; return <rect key={j} x={x(i) + bw * .18} width={bw * .64} y={y(top)} height={y(top - v) - y(top)} rx={2} fill={c} /> })}</g>
   })}</Chart>
 }
 
@@ -618,7 +650,7 @@ export function AdminDashboard() {
   useEffect(() => { const t = setInterval(reload, 30000); return () => clearInterval(t) }, [reload])   // telemetry is not pushed: poll like Grafana did
   if (!data) return <Loading err={err} />
   const now = Date.now(), from = Date.parse(data.since), hFrom = Date.parse(data.history_since), bucket = data.bucket_s * 1000
-  const hDays = Math.round((now - hFrom) / DAY), rangeText = RANGES.find(r => r[0] === range)![1]
+  const hDays = data.history_days, slots = daySlots(hFrom, hDays, 500), rangeText = RANGES.find(r => r[0] === range)![1]
   const e = data.env_now
   const waits = data.pickup_wait.map(w => w.wait_minutes), wait = median(waits)
   const parcels = sum(data.parcels_per_day.map(p => p.parcels)), pickups = sum(data.pickup_method.map(p => p.pickups))
@@ -658,35 +690,36 @@ export function AdminDashboard() {
       <section className="card span-all"><div className="spread"><h3 style={{ margin: 0 }}>Load cells</h3><Legend items={[['Compartment 1', COMP_COLOUR[0]], ['Compartment 2', COMP_COLOUR[1]]]} /></div>
         <Chart from={from} to={now} max={weightMax} unit=" g" w={1000} h={200}
           label={`Load cells, last ${rangeText}${range.endsWith('d') ? ', per-minute averages' : ''}. Now: ${data.compartments.map(c => `compartment ${c.compartment} ${kg(c.grams)}`).join(', ')}.`}>
-          {(x, y) => <>{[1, 2].map(n => {
+          {(x, y, hover) => <>{[1, 2].map(n => {
             const pts = data.weight.filter(w => w.compartment === n).map(w => [x(Date.parse(w.t)), y(w.grams)] as [number, number])
             if (!pts.length) return null
             return <g key={n}><path d={`${path(pts)}L${pts[pts.length - 1][0]},${y(0)}L${pts[0][0]},${y(0)}Z`} fill={COMP_COLOUR[n - 1]} opacity={.12} />
               <path d={path(pts)} fill="none" stroke={COMP_COLOUR[n - 1]} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" /></g>
           })}
-            <Hits ts={[...weightAt.keys()]} bucket={bucket} max={weightMax} x={x} y={y}
-              tip={t => `${when(t)}\nCompartment 1: ${grams(weightAt.get(t)?.[1])}\nCompartment 2: ${grams(weightAt.get(t)?.[2])}`} /></>}
+            <Hits ts={[...weightAt.keys()]} bucket={bucket} max={weightMax} x={x} y={y} hover={hover}
+              tip={t => ({ head: when(t), rows: [1, 2].map(n => [grams(weightAt.get(t)?.[n]), `Compartment ${n}`, COMP_COLOUR[n - 1]] as [string, string, string]) })} /></>}
         </Chart></section>
       <section className="card"><h3 style={{ margin: 0 }}>Door states</h3><Legend items={[...DOOR_STATES].reverse()} />
-        <div className="timeline">
+        <TipHost>{hover => <div className="timeline">
           {DOORS.map(([id, name]) => {
             const rows = data.doors.filter(d => d.door === id), runs = doorRuns(rows, bucket, from, now)
             const opens = runs.filter(r => r.state === 0).length
             return <Fragment key={id}><span>{name}</span>
               <div className="hbar" role="img" aria-label={`${name}: ${rows.length ? `opened ${opens} time${opens === 1 ? '' : 's'}, now ${DOOR_STATES[rows[rows.length - 1].last][0].toLowerCase()}` : 'no data'}`}>
-                {runs.map(r => <i key={r.from} style={{ flex: r.to - r.from, background: r.state == null ? 'transparent' : DOOR_STATES[r.state][1] }} title={`${r.state == null ? 'No data' : DOOR_STATES[r.state][0]} ${tickLabel(r.from, now - from)}–${tickLabel(r.to, now - from)}`} />)}
+                {runs.map(r => <i key={r.from} style={{ flex: r.to - r.from, background: r.state == null ? 'transparent' : DOOR_STATES[r.state][1] }}
+                  {...hover({ head: name, rows: [[r.state == null ? 'No data' : DOOR_STATES[r.state][0], `${tickLabel(r.from, now - from)} – ${tickLabel(r.to, now - from)}`, r.state == null ? undefined : DOOR_STATES[r.state][1]]] })} />)}
               </div></Fragment>
           })}
           <span /><div className="spread small muted"><span>{rangeText} ago</span><span>now</span></div>
-        </div></section>
+        </div>}</TipHost></section>
       <section className="card"><div className="spread"><h3 style={{ margin: 0 }}>Presence and light</h3><Legend items={[['Light', 'var(--ember)'], ['Person there', 'var(--sky)']]} /></div>
         <Chart from={from} to={now} max={luxMax} unit=" lx"
           label={`Light, last ${rangeText}: ${lux.length ? `between ${Math.round(Math.min(...lux.map(r => r.lux!)))} and ${Math.round(Math.max(...lux.map(r => r.lux!)))} lx` : 'no readings'}. Someone was there in ${data.env.filter(r => r.present).length} of ${data.env.length} intervals.`}>
-          {(x, y) => <>
+          {(x, y, hover) => <>
             {data.env.filter(r => r.present).map(r => { const t = Date.parse(r.t); return <rect key={r.t} x={x(t)} width={Math.max(2, x(t + bucket) - x(t))} y={y(luxMax)} height={y(0) - y(luxMax)} fill="var(--sky)" opacity={.3} /> })}
             {lux.length > 0 && <path d={path(lux.map(r => [x(Date.parse(r.t)), y(r.lux!)]))} fill="none" stroke="var(--ember)" strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" />}
-            <Hits ts={[...envAt.keys()]} bucket={bucket} max={luxMax} x={x} y={y}
-              tip={t => { const r = envAt.get(t)!; return `${when(t)}\nLight: ${r.lux == null ? 'no reading' : `${Math.round(r.lux)} lx`}\n${r.present ? 'Someone there' : 'Nobody there'}` }} />
+            <Hits ts={[...envAt.keys()]} bucket={bucket} max={luxMax} x={x} y={y} hover={hover}
+              tip={t => { const r = envAt.get(t)!; return { head: when(t), rows: [[r.lux == null ? 'no reading' : `${Math.round(r.lux)} lx`, 'Light', 'var(--ember)'], [r.present ? 'Someone there' : 'Nobody there', 'Presence', 'var(--sky)']] } }} />
           </>}
         </Chart></section>
       <section className="card span-all"><div className="spread"><h3 style={{ margin: 0 }}>Latest alerts</h3><Link to="/admin/alerts">See all</Link></div>
@@ -703,23 +736,27 @@ export function AdminDashboard() {
     </div>
     <div className="grid grid-2">
       <section className="card"><h3 style={{ margin: 0 }}>Parcels per day</h3>
-        <DayBars from={hFrom} to={now} days={byDay(data.parcels_per_day, p => [p.parcels, 'var(--fire)', 'Parcels'])}
+        <DayBars day0={hFrom} n={hDays} days={byDay(data.parcels_per_day, p => [p.parcels, 'var(--fire)', 'Parcels'])}
           label={`${parcels} parcels stored in the last ${hDays} days, at most ${Math.max(0, ...data.parcels_per_day.map(p => p.parcels))} in one day.`} /></section>
       <section className="card"><div className="spread"><h3 style={{ margin: 0 }}>Pickup wait</h3><Legend items={METHODS.map(([, l, c]) => [l, c])} /></div>
-        <Chart from={hFrom} to={now} max={waitMax} unit=" h" label={`${waits.length} pickups, median wait ${wait == null ? 'none' : duration(wait)}, longest ${waits.length ? duration(Math.max(...waits)) : 'none'}.`}>
-          {(x, y) => data.pickup_wait.map((w, i) => { const m = METHODS.find(m => m[0] === w.method); return <circle key={i} cx={x(Date.parse(w.ts))} cy={y(w.wait_minutes / 60)} r={4.5} opacity={.85} fill={m?.[2] ?? 'var(--muted)'}><title>{`${when(Date.parse(w.ts))}\n${m?.[1] ?? w.method}: waited ${duration(w.wait_minutes)}`}</title></circle> })}
+        <Chart from={0} to={hDays} ticks={slots.ticks} max={waitMax} unit=" h" label={`${waits.length} pickups, median wait ${wait == null ? 'none' : duration(wait)}, longest ${waits.length ? duration(Math.max(...waits)) : 'none'}.`}>
+          {(x, y, hover) => data.pickup_wait.map((w, i) => { const m = METHODS.find(m => m[0] === w.method), t = Date.parse(w.ts)
+            // the transparent stroke widens the hit area to about 24 px around the 9 px dot
+            return <circle key={i} cx={x(slots.at(t))} cy={y(w.wait_minutes / 60)} r={4.5} opacity={.85} fill={m?.[2] ?? 'var(--muted)'} stroke="transparent" strokeWidth={15}
+              {...hover({ head: when(t), rows: [[duration(w.wait_minutes), `waited, picked up by ${(m?.[1] ?? w.method).toLowerCase()}`, m?.[2]]] })} /> })}
         </Chart></section>
       <section className="card"><h3 style={{ margin: 0 }}>Pickup method</h3>
         {pickups === 0 ? <p className="muted">No pickups yet.</p> : <>
-          <div className="hbar" style={{ height: 28, marginTop: 22, borderRadius: 9 }} aria-hidden="true">{METHODS.map(([m, l, c]) => <i key={m} style={{ flex: pct(m), background: c }} title={`${l}: ${data.pickup_method.find(p => p.method === m)?.pickups ?? 0} pickups (${pct(m)}%)`} />)}</div>
+          <TipHost>{hover => <div className="hbar" style={{ height: 28, marginTop: 22, borderRadius: 9 }} aria-hidden="true">{METHODS.map(([m, l, c]) => <i key={m} style={{ flex: pct(m), background: c }}
+            {...hover({ head: 'Pickup method', rows: [[`${pct(m)}%`, `${l}, ${data.pickup_method.find(p => p.method === m)?.pickups ?? 0} pickups`, c]] })} />)}</div>}</TipHost>
           <div className="grid grid-3" style={{ marginTop: 18 }}>{METHODS.map(([m, l, c]) => (
             <div key={m}><Legend items={[[l, c]]} /><div className="big" style={{ fontSize: '1.6rem', marginTop: 4 }}>{pct(m)}%</div>
               <div className="small muted">{data.pickup_method.find(p => p.method === m)?.pickups ?? 0} pickups</div></div>))}</div>
         </>}</section>
       <section className="card"><h3 style={{ margin: 0 }}>Failed face attempts per day</h3>
-        <DayBars from={hFrom} to={now} days={byDay(data.failed_face, f => [f.failed, 'var(--danger)', 'Failed attempts'])} label={`${failed} failed face attempts in the last ${hDays} days.`} /></section>
+        <DayBars day0={hFrom} n={hDays} days={byDay(data.failed_face, f => [f.failed, 'var(--danger)', 'Failed attempts'])} label={`${failed} failed face attempts in the last ${hDays} days.`} /></section>
       <section className="card span-all"><div className="spread"><h3 style={{ margin: 0 }}>Alerts by type</h3><Legend items={alertTypes.map(t => [alertLabel(t), ALERT_COLOUR[t] ?? 'var(--muted)'])} /></div>
-        <DayBars w={1000} from={hFrom} to={now} days={byDay(data.alerts_by_type, a => [a.alerts, ALERT_COLOUR[a.type] ?? 'var(--muted)', alertLabel(a.type)])}
+        <DayBars w={1000} day0={hFrom} n={hDays} days={byDay(data.alerts_by_type, a => [a.alerts, ALERT_COLOUR[a.type] ?? 'var(--muted)', alertLabel(a.type)])}
           label={alertTypes.length ? `Alerts in the last ${hDays} days: ${alertTypes.map(t => `${alertLabel(t)} ${sum(data.alerts_by_type.filter(a => a.type === t).map(a => a.alerts))}`).join(', ')}.` : `No alerts in the last ${hDays} days.`} /></section>
     </div>
   </>
