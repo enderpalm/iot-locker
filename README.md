@@ -15,7 +15,7 @@ flowchart LR
     direction TB
     esp_io["Servos ×4 (latches)<br/>Reed switches ×4<br/>Load cells ×2<br/>Slot LEDs"]
     esp["ESP32 node<br/>(both slots, interlock)"]
-    pi_io["Camera (IMX708), PIR,<br/>BH1750, fill-light relay,<br/>MPU6050, MAX7219 matrix"]
+    pi_io["Camera (IMX708), VL53L0X ToF / PIR,<br/>BH1750, MPU6050, MAX7219 matrix"]
     pi["Raspberry Pi<br/>gateway"]
     esp_io --- esp
     pi_io --- pi
@@ -45,7 +45,7 @@ flowchart LR
 | Part | What it does |
 |---|---|
 | **ESP32 node** | Runs both slots: moves the latch servos, reads the reed switches and load cells, lights the slot LEDs. It enforces the door interlock by itself, so the doors stay safe even without the Pi or the internet. It has no network connection and only talks to the Pi. |
-| **Raspberry Pi gateway** | The only locker device on the internet. Runs face recognition (YuNet + SFace) and 2-scale passive liveness (1.5× + 2.7× MiniFAS + IMX708 focus-distance guard), reads PIR, BH1750 light sensor and MPU6050 IMU, drives the animated MAX7219 8×8 LED matrix and dark fill-light relay, and relays ESP32 UART frames over MQTT. |
+| **Raspberry Pi gateway** | The only locker device on the internet. Runs face recognition (YuNet + SFace) and 2-scale passive liveness (1.5× + 2.7× MiniFAS + IMX708 focus-distance & VL53L0X close-up guards), reads VL53L0X ToF / PIR, BH1750 light sensor and MPU6050 IMU, drives the animated MAX7219 8×8 LED matrix, and relays ESP32 UART frames over MQTT. |
 | **Cloud Liveness (`Liveness/`)** | Standalone Dockerized FastAPI service (`POST /api/gateway/liveness`) running a 2-scale ONNX ensemble (CPU/CUDA) plus optional Ollama VLM fallback when local liveness is uncertain. Never stores images. |
 | **Broker (Mosquitto)** | Carries every message between the locker and the backend. Each device has its own login and its own allowed topics. |
 | **Bridge** | Owns the locker state: decides when a door may unlock, whether a parcel is in, and when an order is collected. It is the only part that commands the hardware. |
@@ -67,5 +67,5 @@ How they talk to each other, message by message: **[protocol.md](protocol.md)**.
 
 ## Status
 
-- **Working on real Pi 5 hardware & cloud broker:** MQTT over TLS, YuNet + SFace face recognition, 2-scale local MiniFAS + IMX708 focus-distance guard + `Liveness/` cloud fallback, PIR + BH1750 + dark fill-light relay, MPU6050 tamper detection, animated MAX7219 8×8 LED matrix, COBS + CRC-16 UART transport (tested with virtual ESP32 `pty` simulator), thin SSH TUI (`scripts/tui.py`), and shared-camera MJPEG debug stream (`DEV_CAM_PORT`).
-- **Remaining:** connect physical ESP32 over `/dev/ttyUSB0`, host `Liveness/` on Proxmox GPU instance, and run final accuracy/latency evaluation.
+- **Working on real Pi 5 + ESP32-S3 hardware & cloud broker:** MQTT over TLS, YuNet + SFace face recognition, 2-scale local MiniFAS + IMX708 focus-distance & VL53L0X close-up guards + `Liveness/` cloud fallback, VL53L0X ToF (`0x29`) / PIR + BH1750 (`0x23`, auto-re-wake) + MPU6050 (`0x68`) tamper detection, animated MAX7219 8×8 LED matrix, live ESP32-S3 COBS + CRC-16 UART link (`/dev/ttyAMA4`, `SERVO 0x85` live angle tuning + NVS persistence, negative weight clamp, empty courier drop reset to `free`), thin SSH TUI (`scripts/tui.py`), and shared-camera MJPEG debug stream (`DEV_CAM_PORT`).
+- **Remaining:** finish wiring/calibrating compartment 2 hardware on ESP32-S3, host `Liveness/` on Proxmox GPU instance, and run final accuracy/latency evaluation.

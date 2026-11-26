@@ -3,7 +3,7 @@
 This file is the contract between the three programs that run the locker:
 
 - the **ESP32 node** (servos, reed switches, load cells, per-slot LEDs),
-- the **Pi gateway** (camera, PIR, BH1750 light sensor, optional fill-light relay, MPU6050 IMU, MAX7219 LED matrix, and the face AI),
+- the **Pi gateway** (camera, VL53L0X ToF / PIR, BH1750 light sensor, optional fill-light relay, MPU6050 IMU, MAX7219 LED matrix, and the face AI),
 - the **backend** (the MQTT broker, the bridge, the API, and the optional `Liveness/` cloud liveness service).
 
 If you change a message, change this file **and** both sides in the same change. Backend setup and testing (broker users, certificates, `watch_all`) stay in `Backend/mqtt.md`. This file only says what is sent.
@@ -15,7 +15,7 @@ Contents: §1 overview · §2 Pi ↔ backend (MQTT and HTTPS) · §3 ESP32 ↔ P
 ```mermaid
 flowchart LR
   esp["ESP32 node<br/>servos, reeds,<br/>load cells, LEDs"]
-  pi["Pi gateway<br/>camera, PIR, light,<br/>IMU, LED matrix, face AI"]
+  pi["Pi gateway<br/>camera, ToF/PIR, light,<br/>IMU, LED matrix, face AI"]
   broker["Broker<br/>(cloud VM)"]
   be["Bridge, API"]
   esp <-->|"UART, binary frames (§3)"| pi
@@ -89,7 +89,7 @@ sequenceDiagram
 | `locker/gateway/enroll/progress` | Pi → bridge | 1 / no | the answers to each `enroll/cmd` |
 | `locker/gateway/face` | Pi → bridge | 1 / no | once per face attempt |
 | `locker/gateway/feedback` | bridge → Pi | 1 / no | after an attempt that passed: whether the door was opened |
-| `locker/gateway/presence` | Pi → bridge | 0 / no | when the PIR state changes |
+| `locker/gateway/presence` | Pi → bridge | 0 / no | when presence (VL53L0X ToF / PIR) changes |
 | `locker/gateway/light` | Pi → bridge | 0 / no | every `LIGHT_EVERY_S` (5 s) |
 | `locker/alert/face_failures`, `liveness_unavailable`, `after_hours_motion` | Pi → bridge | 1 / no | §2.4 |
 
@@ -171,10 +171,10 @@ The bridge unlocks the inside door of the user's oldest stored parcel only when 
 `result` is `"unlocked"` (the node acked the unlock) or `"denied"` (no stored parcel, the slot is busy, or the interlock refused). `compartment` can be `null` with `denied`. The Pi shows it on the LED matrix and tells the ESP32 which slot to blink (§4).
 
 #### `locker/gateway/presence` (Pi → bridge)
-`{"present": true, "ts": "..."}`. `present` stays true for `PIR_HOLD_S` after the PIR output goes low.
+`{"present": true, "ts": "..."}`. Triggered by VL53L0X ToF (`dist_mm <= TOF_PRESENT_MM`) and/or PIR after staying active for `PIR_CONFIRM_S`, and stays true for `PIR_HOLD_S` after going inactive.
 
 #### `locker/gateway/light` (Pi → bridge)
-`{"lux": 120.5, "ts": "..."}`, from the BH1750. When the optional camera fill-light relay (`LIGHT_LED_PIN`) is ON in the dark, ambient BH1750 reads pause so the fill LED does not skew lux or after-hours alerts.
+`{"lux": 120.5, "ts": "..."}`, from the BH1750 (auto-re-wakes on Power-Down `(0, 0)` or `OSError`). When the optional camera fill-light relay (`LIGHT_LED_PIN`) is ON in the dark, ambient BH1750 reads pause so the fill LED does not skew lux or after-hours alerts.
 
 ### 2.3 Node topics (published by the Pi for the ESP32)
 
@@ -223,7 +223,7 @@ The bridge unlocks the inside door of the user's oldest stored parcel only when 
  "tilt_deg": 0.8, "shake": false, "ts": "..."}
 ```
 - Always send **both slots and all four doors in one message**. The bridge replaces its whole view with each telemetry message, and a missing door counts as "not closed", which blocks unlocks.
-- `weight_g` is grams after tare, as a whole number. The bridge decides "parcel in" from 2 s of steady readings.
+- `weight_g` is grams after tare, as a non-negative whole number (negative load-cell drift is clamped to `0` by the Pi in `parse_state()`). The bridge decides "parcel in" from 2 s of steady readings.
 - `tilt_deg` and `shake` come from the Pi's MPU6050 (run in accel-only mode, `0x6C=0x07` / `0x6B=0x08`, with auto-re-wake on brownout/sleep), not from the ESP32. `tilt_deg` is the angle between gravity now and the resting baseline in `imu_baseline.json`. `shake` is true if `|‖g‖ − ‖baseline‖| >= SHAKE_G` within the last second.
 - If the serial link is down, the Pi stops sending telemetry rather than send stale values.
 
@@ -250,7 +250,7 @@ The bridge unlocks the inside door of the user's oldest stored parcel only when 
 | `tamper` | Pi, from its IMU | rising edge of tilt ≥ `TILT_ALERT_DEG` or shake (evaluated independently). Shake alerts are suppressed during normal door vibration (`DOOR_SLAM_GRACE_S` after an authorized door edge or while a door is legitimately open). `detail` says which and adds context (`"(in the dark)"` or `"(person present)"`). At most one per `TAMPER_COOLDOWN_S` (60 s). |
 | `face_failures` | Pi | 3 failed face attempts in one visit. The camera then pauses for `PAUSE_S` (10 s default). |
 | `liveness_unavailable` | Pi | a face matched but no liveness check could decide (§2.6), so the unlock is refused |
-| `after_hours_motion` | Pi | the PIR is active for `MOTION_CONFIRM_S` within `MOTION_WINDOW_S` while the light is below `LUX_DARK`. Once per visit, at most one per `MOTION_ALERT_COOLDOWN_S`. |
+| `after_hours_motion` | Pi | PIR is high or VL53L0X detects range movement (`> 30 mm` delta within `TOF_PRESENT_MM`) for `MOTION_CONFIRM_S` within `MOTION_WINDOW_S` while light is below `LUX_DARK`. Once per visit, at most one per `MOTION_ALERT_COOLDOWN_S`. |
 
 > The bridge also sends `no_weight` and `bad_codes`. Those come from the backend itself, not from the locker. The `alerts` table only accepts these nine types (`Backend/schema.sql`), so a new type needs a schema change first. Serial link problems aren't an alert: they show up as `locker/node/status` `{"online": false}`, and the bridge posts its own offline card for that.
 
@@ -309,7 +309,7 @@ Response `200`:
 **The face pipeline, on the Pi:**
 
 1. **Detect** (YuNet, score ≥ 0.65). Skip the frame if there is no face. If there are several, use the largest.
-2. **Quality & focus distance**: face box at least 80 px wide, sharp enough (`Laplacian var >= SHARP_MIN`, default `25`), bright enough (`mean >= BRIGHT_MIN`, default `30`), and IMX708 autofocus distance `LensPosition <= MAX_LENS_DIOPTERS` (default `4.0 D` ≈ 25 cm, rejecting close-up full-frame phone screens with `"move back"`). Skip the frame if not.
+2. **Quality & close-up distance**: face box at least 80 px wide, sharp enough (`Laplacian var >= SHARP_MIN`, default `25`), bright enough (`mean >= BRIGHT_MIN`, default `30`), IMX708 autofocus `LensPosition <= MAX_LENS_DIOPTERS` (default `4.0 D` ≈ 25 cm), and VL53L0X `dist_mm >= TOF_MIN_MM` (default `250 mm`) — rejecting close-up full-frame phone screens with `"move back"`. Skip the frame if not.
 3. **Embed** (SFace): a 128-number unit vector.
 4. **Match**: cosine similarity against the embeddings of the waiting owners only (`locker/gateway/waiting`). If a user has several embeddings, take the best one. `match` = best score ≥ `MATCH_THRESHOLD`.
 5. **Passive liveness**, only if it matched:
@@ -328,7 +328,7 @@ Response `200`:
 
 ### 3.1 Physical link
 
-- UART, **115200 baud, 8N1**, 3.3 V logic, no flow control. The link is either the USB cable (`/dev/ttyUSB0` or `/dev/ttyACM0`) or the GPIO pins: Pi TX (GPIO14) → ESP32 RX, Pi RX (GPIO15) ← ESP32 TX, and a common GND. On the ESP32, use UART2, not UART0, which carries flashing and logs. The exact pins are documented in the ESP32 and Pi docs.
+- UART, **115200 baud, 8N1**, 3.3 V logic, no flow control. On Pi 5 the recommended link is **UART4** (`/dev/ttyAMA4`, `dtoverlay=uart4-pi5`: Pi GPIO 12 TX4 → ESP32 GPIO 2 RX, Pi GPIO 13 RX4 ← ESP32 GPIO 1 TX, common GND), which leaves the Pi serial console on GPIO 14/15 untouched. GPIO 14/15 (`/dev/ttyAMA0`) or USB (`/dev/ttyUSB0`) also work. On the ESP32, use UART2, not UART0, which carries flashing and logs. The exact pins are documented in the ESP32 and Pi docs.
 - The ESP32 is the only one that knows the hardware. The Pi only knows door indexes `0` to `3` and slot indexes `0` and `1`.
 - Bandwidth isn't tight: a `STATE` frame is 13 bytes on the wire, so at 10 Hz it uses about 1% of the link. Binary frames are used because they are easy to parse on the ESP32 and have a checksum, and because they don't depend on JSON string formatting.
 
@@ -388,7 +388,7 @@ Each frame type is either **R** (reliable) or **U** (unreliable):
 
 - **`HELLO`**: `proto` is the version of this serial protocol, currently **`1`**. `reset_reason` is the ESP-IDF `esp_reset_reason()` value. After a boot `HELLO`, the Pi assumes every latch is locked, because the ESP32 always boots locked. A `HELLO` sent in answer to `SYNC` changes nothing on the ESP32: the next `STATE` gives the real latches.
 - **`STATE`**:
-  - `w1` and `w2` are the slot 1 and slot 2 weights in grams after tare (−32768 to 32767).
+  - `w1` and `w2` are the slot 1 and slot 2 weights in grams after tare (−32768 to 32767 on the wire; the Pi clamps negative drift `< 0` to `0` before publishing `weight_g`).
   - `closed` and `locked` are bitfields. Bit *i* stands for door *i*, and `1` means closed or locked. Bits 4–7 are `0`.
   - `faults`: bit 0 set means a slot 1 load cell fault, bit 1 a slot 2 load cell fault, bit 2 a servo fault. If a slot's fault bit is set, the Pi leaves that slot out of `weight_g`. It never sends `null`, because the bridge can't store or compare it.
 - **`DOOR`**: `closed` is `1` for closed, `0` for open.
@@ -418,7 +418,7 @@ These hold even when the Pi is off.
 
 - **Interlock:** it unlocks a door only if both doors of that slot are closed **and** the other latch of the slot is locked. Otherwise it answers `RESULT` with code `1` and doesn't move the servo.
 - **Unlock window:** it relocks after `ttl_s` if the door was never opened. If the door was opened, it relocks once the door closes again. Each relock is sent as `RESULT` with `cmd_seq = 0`.
-- **Boot:** it starts with every latch locked and sends `HELLO`.
+- **Boot:** it loads any NVS-memorized servo angles (`"vault"` namespace, written by `SERVO 0x85`), starts with every latch locked, and sends `HELLO`.
 - **Forced door:** if a reed switch opens while its latch is locked, it sends `ALERT` `forced_door`.
 - **Door left open:** if a door stays open longer than `DOOR_OPEN_ALERT_S`, it sends `ALERT` `door_left_open`, once per opening.
 - **Both doors open:** if both doors of one slot read open, it sends `ALERT` `interlock_fault` with the door that opened last.
@@ -431,7 +431,7 @@ These hold even when the Pi is off.
 | `locker/node/cmd` (fresh, §2.3) | `CMD`. The Pi remembers `seq → request_id` and the door. |
 | `RESULT` (`cmd_seq` matches a pending command) | `locker/node/ack` with that `request_id`. `ok` is true when `code` is `0`. `reason` comes from `code` (`1`→`interlock`, `2`→`door_open`, `3`/`4`→`fault`). Code `1` also sends `locker/alert/interlock_fault` (`"node refused unlock"`). |
 | `RESULT` (`cmd_seq = 0`) | `locker/node/ack` with `request_id: null`, `ok: true` |
-| `DOOR` | `locker/node/door` straight away (QoS 1) |
+| `DOOR` | `locker/node/door` straight away (QoS 1). **Exception — courier drop (`*_out`):** after an outside unlock, `DOOR` events are buffered until 1.5 s after auto-relock `RESULT`. If `weight_g[slot] >= 20`, the buffered `DOOR` events and `ack(locked)` flush normally; if `< 20 g`, the `DOOR` events are dropped and only `ack(locked)` is published so the bridge resets the compartment to `free` (timeout path) instead of `fault`. |
 | `STATE` (latest one, every 1 s) + the IMU | `locker/node/telemetry` |
 | `ALERT` | `locker/alert/<type>` |
 | `HELLO` (`proto` matches) | `locker/node/status` `{"online": true, "fw": "<major.minor.patch>"}` |
@@ -439,6 +439,8 @@ These hold even when the Pi is off.
 | `locker/gateway/feedback` `unlocked` | `LED` `slot = compartment − 1`, pattern `3`, `hold_s` 5. The MAX7219 matrix plays the slot digit → padlock unlock animation (`slot_1` / `slot_2`). |
 | `locker/gateway/feedback` `denied` | The MAX7219 matrix plays the shaking `X` (`denied`) for 4 s. Nothing goes to the ESP32. |
 | `locker/node/cmd` `unlock` / `lock` (ok) or auto-relock `RESULT` | The MAX7219 matrix plays the slot digit → padlock unlock (`slot_1`/`slot_2`) or slam-shut lock (`locked_1`/`locked_2`) animation. |
+
+| Pi TUI servo calibration (`dev.py` / `scripts/tui.py`) | `SERVO` (`0x85`) directly over UART (local to the Pi, no MQTT topic). |
 
 The MAX7219 matrix (compact 64-bit hex frames in `matrix_frames.json`) and optional dark fill-light relay (`LIGHT_LED_PIN`, switched ON when the camera wakes and `lux < LUX_DARK`, latched until sleep) are local to the Pi and add no MQTT messages. Besides unlock/lock feedback, the matrix animates `idle`, `motion`, `empty`, `looking`, `checking`, `enroll`, `nomatch`, `offline`, and a live disappearing-lock → `3..2..1` lockout countdown during `PAUSE_S`.
 
@@ -459,7 +461,7 @@ The MAX7219 matrix (compact 64-bit hex frames in `matrix_frames.json`) and optio
 | MQTT payload isn't valid JSON, or a field is missing | Logged and ignored. Commands from the bridge always come with every field. |
 | Liveness can't decide (local model missing, or the cloud failed or timed out) | `liveness.result: "unavailable"`, the unlock is refused, and `locker/alert/liveness_unavailable` is sent. The person picks up with the link instead. |
 | Weight reading is impossible (a load cell fault bit is set) | That slot is left out of `weight_g`. Never send `null`: the database column is `NOT NULL`, and `settled_weight()` can't compare `None`. Without a reading, the bridge won't assign the slot or mark a parcel stored or collected. |
-| An I2C sensor (BH1750, MPU6050) stops answering or resets | Its readings stop (`light`), or `tilt_deg` and `shake` are left out of telemetry. BH1750 retries every 10 s; MPU6050 retries every 2 s, ignores invalid `(0, 0, 0)` vectors, and auto-re-wakes from sleep (`0x6B=0x40`) in accel-only mode. No alert. |
+| An I2C sensor (BH1750, VL53L0X, MPU6050) stops answering or resets | Its readings stop (`light` / ToF presence), or `tilt_deg` and `shake` are left out of telemetry. BH1750 auto-re-wakes on `(0, 0)` / `OSError` and retries every 10 s; VL53L0X auto-re-wakes on standby/reset and retries every 2 s; MPU6050 retries every 2 s, ignores invalid `(0, 0, 0)` vectors, and auto-re-wakes from sleep (`0x6B=0x40`) in accel-only mode. No alert. |
 
 ## 6. Timings and tuning knobs
 
@@ -479,7 +481,8 @@ The MAX7219 matrix (compact 64-bit hex frames in `matrix_frames.json`) and optio
 | reed debounce | 50 ms | ESP32 |
 | `TILT_ALERT_DEG`, `SHAKE_G`, `TAMPER_COOLDOWN_S` | 20°, 0.5 g, 60 s | Pi, tune on the mounted locker |
 | `LIGHT_EVERY_S`, `LUX_DARK`, `LIGHT_LED_PIN` | 5 s, 50 lux, optional BCM GPIO (`LIGHT_LED_ACTIVE_HIGH=0`) | Pi: ambient light polling & dark fill-light relay |
-| `PIR_HOLD_S`, `MOTION_CONFIRM_S`, `MOTION_WINDOW_S`, `MOTION_ALERT_COOLDOWN_S` | 5 s, 3 s, 10 s, 300 s | Pi |
+| `PIR_HOLD_S`, `PIR_CONFIRM_S`, `MOTION_CONFIRM_S`, `MOTION_WINDOW_S`, `MOTION_ALERT_COOLDOWN_S` | 5 s, 0 s (0.4 s w/ ToF), 3 s, 10 s, 300 s | Pi |
+| `TOF_I2C_ADDR`, `TOF_PRESENT_MM`, `TOF_MIN_MM` | `0x29`, 800 mm, 250 mm | Pi: VL53L0X ToF presence range & close-up spoof floor |
 | `MATCH_THRESHOLD` | 0.363 (SFace default, recalibrate with the evaluation) | Pi |
 | `LIVE_PASS`, `LIVE_FAIL`, `LIVE_FRAMES` | 0.8 (0.95 w/ cloud), 0.3, 3 | Pi: local 2-scale liveness band and passive consensus frame count |
 | `BRIGHT_MIN`, `SHARP_MIN`, `MAX_LENS_DIOPTERS` | 30, 25, 4.0 D (~25 cm) | Pi: face ROI quality & IMX708 close-up spoof distance guard |
@@ -619,6 +622,8 @@ sequenceDiagram
 ```
 
 ### 7.4 Drop: door closed but no weight
+
+> **Pi empty-drop reset (`gateway-v0.5.19+`):** when a courier opens and closes `c1_out`/`c2_out` without placing a parcel (`weight_g < 20 g` 1.5 s after relock), the Pi suppresses the buffered `node/door` events and sends only `node/ack {request_id: null, state: locked}` (§4). The bridge therefore takes the §7.3 path and resets the compartment to **`free`** instead of **`fault`**. The `fault` path below still applies if weight drops below 20 g after the 1.5 s window or when `node/door` is published directly.
 
 ```mermaid
 sequenceDiagram
@@ -1054,6 +1059,7 @@ sequenceDiagram
 
 ## Changelog
 
+- 2026-11-26 (gateway-v0.5.14–v0.5.20, Node `c0a6f1a`): Live physical ESP32-S3 UART link on Pi 5 UART4 (`/dev/ttyAMA4`, `dtoverlay=uart4-pi5`), `SERVO (0x85)` live servo angle tuning + ESP32 NVS persistence (`"vault"`), pure-`smbus2` VL53L0X ToF presence & close-up spoof guard (`TOF_I2C_ADDR=0x29`, `TOF_PRESENT_MM`, `TOF_MIN_MM=250`), `PIR_CONFIRM_S` dwell filter, BH1750 auto-re-wake on Power-Down, Pi-side negative load-cell drift clamp (`max(0, w)`), and courier empty-drop reset to `free` instead of `fault` (`_drop_hold` 1.5 s window).
 - 2026-11-23 (gateway-v0.5.13): Local 2-scale MiniFAS ensemble on Pi (`best_model.onnx` 1.5× + `minifasnet_v2.onnx` 2.7×) + IMX708 `LensPosition` close-up spoof guard (`MAX_LENS_DIOPTERS=4.0`), standalone containerized `Liveness/` cloud service (`wide_2.7x+tight_98` + optional Ollama VLM), compact 64-bit hex MAX7219 animations (`matrix_frames.json`) with slot unlock/lock transitions & live 10 s (`PAUSE_S=10`) disappearing-lock countdown, optional PIR+lux dark fill-light relay (`LIGHT_LED_PIN`), accel-only MPU6050 wake/auto-recovery with baseline-relative shake & independent tilt/shake tamper edges, and dev-only shared-camera MJPEG debug stream (`DEV_CAM_PORT` in `dev.py`).
 - 2026-11-23: Passive multi-frame local liveness consensus (`LIVE_FRAMES=3`, optional `liveness.frame_scores`), wider 2.5× reflect-padded crop (`256×256`) for cloud liveness (§2.5.2, optional `reason` field), YuNet score threshold `0.65`, `SHARP_MIN=25` / `BRIGHT_MIN=30`, and Pi gateway split cleanly into `gateway.py` (all MQTT), `inference.py`, `node.py`, `hardware.py`, and `dev.py`.
 - 2026-11-21: UART instead of I2C for the ESP32. One MQTT client (`gateway`), as in the ACL. `node/cmd` carries `ts` and is dropped when stale; also accepts `tare` and `imu_calibrate`. Two-stage liveness with a cloud call (§2.5.2), face data rules (§2.6). New `SYNC` frame, U frames use `seq 0`, `LED` gets `hold_s`, the largest frame is 11 bytes, and frame examples were added. `after_hours_motion` alert, the LED matrix, `capturing` enrollment progress, and all 17 sequence diagrams (§7) moved here from `Gateway/sequence-diagrams.md`. `light` drops `led_on`. `DOOR_OPEN_ALERT_S` is 120 s and `TILT_ALERT_DEG` is 20°, as in the code.
