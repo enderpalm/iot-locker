@@ -1,8 +1,7 @@
-# `docker compose up -d`                  -> db + api (set MOCK_MODE=1 in .env to run with no hardware)
-# `docker compose --profile cloud up -d`  -> also Caddy: public HTTPS for $DOMAIN on ports 80/443
-# `docker compose --profile dashboard up -d grafana` -> Grafana at /grafana/ (needs its passwords first: README "Dashboard")
-# `docker compose --profile real up -d`   -> also mosquitto + bridge, for the real locker
-# Cloud host, mock mode: --profile cloud. Cloud host, real locker: --profile cloud --profile real.
+# Cloud VM (setup.md): .env has COMPOSE_PROFILES=cloud,real, so `docker compose up -d` starts everything:
+#   db + api, cloud = Caddy (HTTPS for $DOMAIN, ports 80/443), real = mosquitto + bridge (the locker).
+#   Add `dashboard` for Grafana at /grafana/ (set its passwords first: README "Dashboard").
+# Laptop: `docker compose up -d db`, then run the API with uv (README "Quick start").
 services:
   db:
     image: timescale/timescaledb:2.17.2-pg16
