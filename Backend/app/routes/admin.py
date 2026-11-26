@@ -104,7 +104,7 @@ async def overview(_a: Admin):
 
 
 # Dashboard range -> (window, time bucket). 7 d and 30 d read the weight_1min continuous aggregate.
-RANGES = {"6h": (timedelta(hours=6), timedelta(minutes=5)), "24h": (timedelta(hours=24), timedelta(minutes=15)),
+RANGES = {"1h": (timedelta(hours=1), timedelta(seconds=30)), "6h": (timedelta(hours=6), timedelta(minutes=5)), "24h": (timedelta(hours=24), timedelta(minutes=15)),
           "7d": (timedelta(days=7), timedelta(hours=1)), "30d": (timedelta(days=30), timedelta(hours=4))}
 
 
