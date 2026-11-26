@@ -37,6 +37,7 @@
 // Debug log goes out of UART0 at 115200. Protocol bytes never appear there.
 
 #include <Arduino.h>
+#include <Preferences.h>
 #include <esp_system.h>
 
 // Declared before the first function definition: Arduino IDE injects its
@@ -131,6 +132,7 @@ static const uint8_t T_CMD = 0x81;
 static const uint8_t T_LED = 0x82;
 static const uint8_t T_TARE = 0x83;
 static const uint8_t T_SYNC = 0x84;
+static const uint8_t T_SERVO = 0x85;
 
 // RESULT codes
 static const uint8_t RC_OK = 0, RC_INTERLOCK = 1, RC_DOOR_OPEN = 2,
@@ -142,7 +144,7 @@ static const uint8_t ALERT_NO_DOOR = 0xFF;
 
 static bool isRType(uint8_t t) {
   return t == T_HELLO || t == T_DOOR || t == T_RESULT || t == T_ALERT ||
-         t == T_CMD || t == T_LED || t == T_TARE || t == T_SYNC;
+         t == T_CMD || t == T_LED || t == T_TARE || t == T_SYNC || t == T_SERVO;
 }
 
 static int payloadLenFor(uint8_t t) {
@@ -157,6 +159,7 @@ static int payloadLenFor(uint8_t t) {
     case T_LED:      return 3;
     case T_TARE:     return 1;
     case T_SYNC:     return 0;
+    case T_SERVO:    return 3;
     default:         return -1;
   }
 }
@@ -682,6 +685,50 @@ static void handleTare(const uint8_t *p) {
   Serial.printf("[tare] slot %u = %ld\n", slot, (long)SLOT[slot].tare);
 }
 
+// Live servo angle tuning & NVS persistence (protocol.md §3.4 SERVO 0x85):
+// op 0 = preview angle, op 1 = save unlockedDeg, op 2 = save lockedDeg.
+static void loadServoAngles() {
+  Preferences prefs;
+  if (!prefs.begin("vault", true)) return;
+  for (uint8_t i = 0; i < NDOOR; i++) {
+    char ku[3] = {'u', (char)('0' + i), '\0'};
+    char kl[3] = {'l', (char)('0' + i), '\0'};
+    if (prefs.isKey(ku)) {
+      const uint8_t v = prefs.getUChar(ku, (uint8_t)DOOR[i].unlockedDeg);
+      if (v <= 180) DOOR[i].unlockedDeg = v;
+    }
+    if (prefs.isKey(kl)) {
+      const uint8_t v = prefs.getUChar(kl, (uint8_t)DOOR[i].lockedDeg);
+      if (v <= 180) DOOR[i].lockedDeg = v;
+    }
+    Serial.printf("  servo %s: unlocked=%d locked=%d\n",
+                  DOOR[i].name, DOOR[i].unlockedDeg, DOOR[i].lockedDeg);
+  }
+  prefs.end();
+}
+
+static void handleServo(const uint8_t *p) {
+  const uint8_t door = p[0], op = p[1], deg = p[2];
+  if (door >= NDOOR || op > 2 || deg > 180) return;
+  servoAttach(DOOR[door]);
+  servoWrite(DOOR[door], deg);
+  ds[door].servoOffAtMs = millis() + SERVO_SETTLE_MS;
+  if (op == 1 || op == 2) {
+    if (op == 1) DOOR[door].unlockedDeg = deg;
+    else DOOR[door].lockedDeg = deg;
+    Preferences prefs;
+    if (prefs.begin("vault", false)) {
+      char key[3] = {(char)(op == 1 ? 'u' : 'l'), (char)('0' + door), '\0'};
+      prefs.putUChar(key, deg);
+      prefs.end();
+    }
+    Serial.printf("[servo] %s saved %s=%u deg\n", DOOR[door].name,
+                  op == 1 ? "unlocked" : "locked", deg);
+  } else {
+    Serial.printf("[servo] %s preview=%u deg\n", DOOR[door].name, deg);
+  }
+}
+
 static void handleFrame(uint8_t type, uint8_t seq, const uint8_t *payload, uint8_t len) {
   (void)len;
   if (type == T_LINK_ACK) {
@@ -699,9 +746,10 @@ static void handleFrame(uint8_t type, uint8_t seq, const uint8_t *payload, uint8
   }
 
   switch (type) {
-    case T_CMD:  handleCmd(seq, payload); break;
-    case T_LED:  handleLed(payload); break;
-    case T_TARE: handleTare(payload); break;
+    case T_CMD:   handleCmd(seq, payload); break;
+    case T_LED:   handleLed(payload); break;
+    case T_TARE:  handleTare(payload); break;
+    case T_SERVO: handleServo(payload); break;
     case T_SYNC:
       haveLastRxSeq = false;     // the Pi restarted
       sendHello();
@@ -827,6 +875,9 @@ void setup() {
     pinMode(PIN_LED_SLOT[k], OUTPUT);
     digitalWrite(PIN_LED_SLOT[k], LOW);
   }
+
+  // Load any NVS-memorized servo angles before locking latches on boot.
+  loadServoAngles();
 
   // Boot locked, as protocol.md 3.5 requires. The Pi assumes this after HELLO.
   for (uint8_t i = 0; i < NDOOR; i++) driveLatch(i, true);
