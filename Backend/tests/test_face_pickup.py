@@ -187,8 +187,8 @@ def test_admin_free_removes_a_stored_parcel(rig, told):
 
 
 def test_admin_free_of_an_empty_fault_keeps_the_order_and_tells_the_owner(rig, told):
-    rig.by = {"FROM compartments": {"state": "fault", "order_id": 42}}
-    rig.val = 7   # the order is still 'created'
+    rig.by = {"FROM compartments": {"state": "fault", "order_id": 42},
+              "FROM orders WHERE id": {"user_id": 7, "status": "created"}}
     asyncio.run(bridge.on_request("t", {"type": "admin.free", "compartment": 1, "request_id": "m1", "admin_id": 2}))
     assert not [s for s, _ in rig.sql if s.startswith("UPDATE orders")]
     assert told and told[0][:3] == (7, "alert", "Your parcel was not delivered")
@@ -255,3 +255,19 @@ def test_latch_changes_are_recorded_once(rig):
     asyncio.run(go())
     rows = [a for s, a in rig.sql if s.startswith("INSERT INTO telemetry_doors")]
     assert rows == [("c1_out", True, False)] and bridge.S.locks["c1_out"] == "unlocked"
+
+
+def test_admin_free_of_an_empty_fault_whose_code_expired_says_to_order_again(rig, told):
+    rig.by = {"FROM compartments": {"state": "fault", "order_id": 42},
+              "FROM orders WHERE id": {"user_id": 7, "status": "expired"}}
+    asyncio.run(bridge.on_request("t", {"type": "admin.free", "compartment": 1, "request_id": "m1", "admin_id": 2}))
+    assert told and "create a new order" in told[0][3]
+    assert [(f["result"], f["order"]) for f in rig.topics("locker/event/flow")] == [("freed", "not_delivered")]
+
+
+def test_admin_free_with_the_parcel_of_an_expired_order_removes_it(rig, told):
+    rig.by = {"FROM compartments": {"state": "fault", "order_id": 42}, "UPDATE orders": {"user_id": 7}}
+    asyncio.run(bridge.on_request("t", {"type": "admin.free", "compartment": 1, "request_id": "m1", "admin_id": 2,
+                                        "parcel": True}))
+    upd = [s for s, _ in rig.sql if s.startswith("UPDATE orders SET status = 'removed_by_admin'")]
+    assert upd and "'expired'" in upd[0] and told[0][:2] == (7, "takeout")

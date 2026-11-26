@@ -377,7 +377,8 @@ async def _check_done(job: Job, now: float):
 async def _stored(job: Job, grams: float):
     raw, h = new_token()
     o = await db.fetchrow("UPDATE orders SET status = 'stored', stored_at = now(), compartment = $2, "
-                          "pickup_token_hash = $3 WHERE id = $1 AND status = 'created' RETURNING user_id",
+                          # expired: the code ran out while the parcel sat in a fault compartment, found by maintenance
+                          "pickup_token_hash = $3 WHERE id = $1 AND status IN ('created', 'expired') RETURNING user_id",
                           job.order_id, job.compartment, h)
     if not o:
         log.error("order %s vanished while storing", job.order_id)
@@ -442,7 +443,7 @@ async def _admin_removed(oid: int, c: int, admin) -> str | None:
     """An admin took the parcel out by hand: it waits at the front desk, and its owner is told."""
     o = await db.fetchrow("UPDATE orders SET status = 'removed_by_admin', compartment = $3, collected_at = now(), "
                           "collected_method = 'admin', removed_by = $2 WHERE id = $1 "
-                          "AND status IN ('stored', 'created') RETURNING user_id", oid, admin, c)
+                          "AND status IN ('stored', 'created', 'expired') RETURNING user_id", oid, admin, c)
     await _set_comp(c, "free", None)
     if not o:
         return None
@@ -455,13 +456,15 @@ async def _admin_removed(oid: int, c: int, admin) -> str | None:
 
 
 async def _not_delivered(oid: int) -> str | None:
-    """An unconfirmed drop turned out empty: the order stays open with its code, and its owner is told."""
-    uid = await db.fetchval("SELECT user_id FROM orders WHERE id = $1 AND status = 'created'", oid)
-    if not uid:
+    """An unconfirmed drop turned out empty: the order stays open with its code, and its owner is told.
+    Its code may have expired while the compartment waited in fault: then the owner needs a new order."""
+    o = await db.fetchrow("SELECT user_id, status FROM orders WHERE id = $1 AND status IN ('created', 'expired')", oid)
+    if not o:
         return None
-    await notify(uid, "alert", "Your parcel was not delivered",
-                 "The compartment was empty after the courier's drop-off. The courier can try again with the same code.",
-                 None, oid)
+    retry = ("The courier can try again with the same code." if o["status"] == "created"
+             else "Its code has expired, so create a new order for the courier.")
+    await notify(o["user_id"], "alert", "Your parcel was not delivered",
+                 f"The compartment was empty after the courier's drop-off. {retry}", None, oid)
     return "not_delivered"
 
 
