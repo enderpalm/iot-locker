@@ -19,7 +19,8 @@ checked against them by the tests below.
 |---|---|
 | `node_firmware/node_firmware.ino` | the firmware. One file, no external libraries. |
 | `platformio.ini` | PlatformIO build. The folder also opens directly in Arduino IDE. |
-| `setup.md` | wiring and bring-up, step by step, with the pin table (Thai). |
+| `wiring.md` | wiring the sensors, latches, LEDs and the Pi, one stage at a time, with a test after each (English). |
+| `setup.md` | the same bring-up in Thai, plus the rules the node enforces and troubleshooting. |
 | `tools/` | bring-up sketches for reed switches, all sensors, and the servos. Not shipped. |
 | `tests/test_codec.py` | the part's tests. No hardware needed. |
 | `pyproject.toml`, `uv.lock` | the dev tools (PlatformIO, pytest), installed into `.venv/` by `uv sync`. |
@@ -30,7 +31,9 @@ UART, 115200 8N1, 3.3 V, no flow control, COBS + CRC-16/CCITT-FALSE
 (`../protocol.md` §3.1–3.2). On the ESP32 it is **UART2 on GPIO 1 (TX) and
 GPIO 2 (RX)** — UART0 is left for flashing and the debug log, so you can watch
 the log while the protocol runs. Full wiring, including the Pi side and the
-`raspi-config` step that frees the Pi's UART, is in [`setup.md`](setup.md) §7.
+`raspi-config` step that frees the Pi's UART, is in [`wiring.md`](wiring.md) §7.
+The link must use these pins: the ESP32's USB sockets carry only flashing and
+the log, never protocol frames.
 
 ## Build and flash
 
@@ -47,7 +50,7 @@ Arduino IDE works too: open `node_firmware/node_firmware.ino`, pick
 *ESP32S3 Dev Module*. Tested on ESP32 core 3.3.11; the LEDC calls are guarded
 for core 2.x as well.
 
-**Read [`setup.md`](setup.md) §8 before the first flash.** All four latch
+**Read [`wiring.md`](wiring.md) §5 and §8 before the first flash.** All four latch
 angle pairs are still placeholders, and flashing as-is drives a servo against
 its end stop. Take the bolt arms off until the angles are right.
 
