@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
-import { Activity, AlertTriangle, BarChart3, CheckCheck, Clock, Copy, Eraser, LayoutGrid, Link2, MessageSquare, Package, RefreshCw, ScanFace, Users } from 'lucide-react'
+import { Activity, AlertTriangle, BarChart3, CheckCheck, Clock, Copy, Eraser, LayoutGrid, Link2, LockOpen, MessageSquare, Package, RefreshCw, ScanFace, Users, Wrench } from 'lucide-react'
 import { API, api, events, useMe, useMode } from '../api'
 import { Broc, Locker, type DoorState } from '../art'
 import { Banner, Button, Chip, Dialog, Dots, Empty, toast } from '../ui'
@@ -25,7 +25,7 @@ const Loading = ({ err }: { err: string | null }) => err ? <Banner tone="danger"
 
 const SIDE: [string, string, typeof Users][] = [
   ['/admin', 'Overview', LayoutGrid], ['/admin/dashboard', 'Dashboard', BarChart3], ['/admin/users', 'Users', Users], ['/admin/overdue', 'Overdue', Clock],
-  ['/admin/alerts', 'Alerts', AlertTriangle], ['/admin/invites', 'Invites', Link2], ['/admin/health', 'Health', Activity],
+  ['/admin/alerts', 'Alerts', AlertTriangle], ['/admin/maintenance', 'Maintenance', Wrench], ['/admin/invites', 'Invites', Link2], ['/admin/health', 'Health', Activity],
 ]
 export function AdminLayout() {
   return (
@@ -79,7 +79,8 @@ export function AdminOverview() {
           <Locker doors={doors} highlight={c.compartment as 1 | 2} parcels={parcels} size={52} />
           <div className="stack" style={{ minWidth: 0 }}>
             <div className="row"><h3 style={{ margin: 0 }}>Compartment {c.compartment}</h3><Chip status={views[i].chip} label={views[i].label} /></div>
-            <div className="small"><b>{c.order_id ? `Order #${c.order_id}` : 'Empty'}</b><br />{kg(c.grams)}<br /><span className="muted">Changed {ago(c.updated_at)}</span></div>
+            <div className="small"><b>{c.order_id ? `Order #${c.order_id}` : 'Empty'}</b><br />{kg(c.grams)}<br /><span className="muted">Changed {ago(c.updated_at)}</span>
+              {c.state === 'fault' && <><br /><Link to="/admin/maintenance">Resolve in Maintenance</Link></>}</div>
           </div>
         </article>
       ))}
@@ -459,6 +460,64 @@ export function AdminAlerts() {
         ))}
       </ul>
     )}
+  </>
+}
+
+/* ---------- Maintenance ---------- */
+type MaintLog = { ts: string; type: string; compartment: number | null; order_id: number | null; detail: { door?: string }; by_name: string | null }
+const MAINT_FAIL: Record<string, string> = {
+  interlock: "Refused: this compartment's other door is open or unlocked. Close it and try again.",
+  busy: 'That compartment is in use right now. Try again in a moment.', node_unavailable: 'The locker is not answering.',
+}
+const doorName = (id?: string | null) => DOORS.find(d => d[0] === id)?.[1] ?? id ?? 'Door'
+export function AdminMaintenance() {
+  const { data, err } = useLive<{ compartments: Comp[]; log: MaintLog[] }>('/admin/maintenance', ['compartment', 'maint', 'wiped'])
+  const [busy, setBusy] = useState('')
+  const [free, setFree] = useState<Comp | null>(null)
+  useEffect(() => events('/events/admin', {
+    maint: d => {
+      const door = doorName(d.door)
+      const said: Record<string, string> = { unlocked: `${door} is unlocked. It locks again when you close it.`, done: `${door} is closed and locked again.`,
+        timeout: `${door} locked again without being opened.`, freed: `Compartment ${d.compartment} is marked free.` }
+      if (d.result === 'error') toast(MAINT_FAIL[d.reason] ?? 'The locker could not do that. Try again.', true)
+      else toast(said[d.result] ?? d.result)
+    },
+  }), [])
+  if (!data) return <Loading err={err} />
+  async function send(key: string, path: string) {
+    setBusy(key)
+    try { await api(path, { method: 'POST' }); return true } catch (e) { fail(e); return false } finally { setBusy('') }
+  }
+  return <>
+    <div><h1 style={{ fontSize: '2.4rem', margin: 0 }}>Maintenance</h1>
+      <p className="muted" style={{ margin: '6px 0 0' }}>Every unlock still waits for the compartment's other door to be closed and locked. A door locks again when it closes. Every action is logged.</p></div>
+    <div className="grid grid-2">
+      {data.compartments.map(c => { const v = compartmentView(c.state); return (
+        <article key={c.compartment} className="card stack">
+          <div className="spread"><h3 style={{ margin: 0 }}>Compartment {c.compartment}</h3><Chip status={v.chip} label={v.label} /></div>
+          <div className="small">{c.order_id ? `Order #${c.order_id}` : 'Empty'} · {kg(c.grams)} · <span className="muted">changed {ago(c.updated_at)}</span></div>
+          <div className="row">
+            {(['out', 'in'] as const).map(s => { const d = `c${c.compartment}_${s}`; return (
+              <Button key={d} size="s" variant="secondary" loading={busy === d} onClick={() => send(d, `/admin/doors/${d}/unlock`)}><LockOpen size={16} />Unlock {s === 'out' ? 'outside' : 'inside'}</Button>) })}
+            <Button size="s" variant="danger" disabled={c.state === 'free'} onClick={() => setFree(c)}><Eraser size={16} />Mark as free</Button>
+          </div>
+        </article>
+      ) })}
+    </div>
+    <section className="card flat">
+      <h3 style={{ margin: 0 }}>Maintenance log</h3>
+      {data.log.length === 0 ? <p className="muted">Nothing yet.</p> : <ul className="list" style={{ marginTop: 8 }}>{data.log.map((l, i) => (
+        <li key={i} style={{ padding: '12px 0' }}><b>{l.type === 'admin.free' ? `Compartment ${l.compartment} marked free` : `${doorName(l.detail?.door)} unlocked`}</b>
+          {l.order_id && <span className="muted"> · order #{l.order_id}</span>}<br /><span className="small muted">{ago(l.ts)} by {l.by_name ?? 'an admin'}</span></li>
+      ))}</ul>}
+    </section>
+    <Dialog open={!!free} onClose={() => setFree(null)} label="Mark compartment as free"
+      actions={<><Button variant="secondary" onClick={() => setFree(null)}>Cancel</Button><Button variant="danger" loading={busy === 'free'} onClick={async () => { if (await send('free', `/admin/compartments/${free!.compartment}/free`)) setFree(null) }}>Mark as free</Button></>}>
+      <h2 style={{ fontSize: '1.5rem' }}>Mark compartment {free?.compartment} as free?</h2>
+      <p className="muted" style={{ margin: 0 }}>Do this only once the compartment is really empty: the next courier can be sent to it.{' '}
+        {free?.state === 'stored' ? `Order #${free.order_id} is marked as taken out by an admin, and its owner is told to ask the front desk.`
+          : free?.order_id ? `Order #${free.order_id} was never confirmed as stored, so it stays open and the courier can drop it off again with the same code while it is valid.` : ''}</p>
+    </Dialog>
   </>
 }
 
