@@ -125,8 +125,12 @@ async def dashboard(_a: Admin, range: str = "24h"):
              ("SELECT time_bucket($2::interval, bucket) AS t, compartment, avg(avg_g) AS grams FROM weight_1min "
               "WHERE bucket > now() - $1::interval GROUP BY 1, 2 ORDER BY 1")
     q = db.fetch
+    # History is whole locker-local days, today included, so each daily bar is one calendar day (LOCKER_TZ).
+    day0 = await db.fetchval("SELECT date_trunc('day', now(), $1) - $2::interval",
+                             settings.LOCKER_TZ, hist - timedelta(days=1))
+    tz = settings.LOCKER_TZ
     return {
-        "range": range, "since": datetime.now(UTC) - span, "history_since": datetime.now(UTC) - hist,
+        "range": range, "since": datetime.now(UTC) - span, "history_since": day0, "history_days": hist.days,
         "bucket_s": int(b.total_seconds()),
         "compartments": await q("SELECT * FROM v_locker_now ORDER BY compartment"),
         "env_now": await db.fetchrow(
@@ -142,17 +146,19 @@ async def dashboard(_a: Admin, range: str = "24h"):
         "env": await q("SELECT time_bucket($2::interval, ts) AS t, avg(lux) AS lux, bool_or(present) AS present "
                        "FROM telemetry_env WHERE ts > now() - $1::interval GROUP BY 1 ORDER BY 1", span, b),
         "alerts": await q("SELECT * FROM alerts ORDER BY created_at DESC LIMIT 10"),
-        "parcels_per_day": await q("SELECT day, parcels FROM v_parcels_per_day WHERE day > now() - $1::interval ORDER BY 1",
-                                   hist),
+        # The v_*_per_day views group by UTC day (they feed Grafana); these group by the locker's day.
+        "parcels_per_day": await q("SELECT date_trunc('day', stored_at, $1) AS day, count(*) AS parcels FROM orders "
+                                   "WHERE stored_at >= $2 GROUP BY 1 ORDER BY 1", tz, day0),
         # ponytail: one point per pickup, capped at 1000; aggregate per day if a locker ever does more
-        "pickup_wait": await q("SELECT ts, method, wait_minutes FROM v_pickup_wait WHERE ts > now() - $1::interval "
-                               "ORDER BY 1 DESC LIMIT 1000", hist),
-        "pickup_method": await q("SELECT method, sum(pickups)::int AS pickups FROM v_pickup_method "
-                                 "WHERE day > now() - $1::interval GROUP BY 1 ORDER BY 1", hist),
-        "failed_face": await q("SELECT day, failed FROM v_failed_face_attempts WHERE day > now() - $1::interval ORDER BY 1",
-                               hist),
-        "alerts_by_type": await q("SELECT day, type, alerts FROM v_alerts_by_type WHERE day > now() - $1::interval "
-                                  "ORDER BY 1", hist),
+        "pickup_wait": await q("SELECT ts, method, wait_minutes FROM v_pickup_wait WHERE ts >= $1 "
+                               "ORDER BY 1 DESC LIMIT 1000", day0),
+        "pickup_method": await q("SELECT collected_method AS method, count(*)::int AS pickups FROM orders "
+                                 "WHERE collected_at >= $1 GROUP BY 1 ORDER BY 1", day0),
+        "failed_face": await q("SELECT date_trunc('day', ts, $1) AS day, count(*) AS failed FROM face_attempts "
+                               "WHERE ts >= $2 AND NOT (match AND liveness_result = 'pass') GROUP BY 1 ORDER BY 1",
+                               tz, day0),
+        "alerts_by_type": await q("SELECT date_trunc('day', created_at, $1) AS day, type, count(*) AS alerts FROM alerts "
+                                  "WHERE created_at >= $2 GROUP BY 1, 2 ORDER BY 1", tz, day0),
     }
 
 
