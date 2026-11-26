@@ -27,83 +27,31 @@ Commands marked **[VM]** run on the Lightsail VM in `~/iot-locker/Backend`. Comm
 - Every client has its own broker user, and `mosquitto/acl` says which topics it may publish and read. A message a client isn't allowed to send is dropped silently.
 - The broker uses the same certificate Caddy already got for `DOMAIN`, so the Pi trusts it with no extra setup.
 - Only the bridge sends commands to hardware. The API asks the bridge (`locker/web/request`), and the bridge reports back (`locker/event/*`).
-- Mock mode (`MOCK_MODE=1`) replaces the broker with a queue inside the API. **The Pi can only talk to a backend running in real mode** (section 4). Section 2 lets you test the Pi's connection first, while the website stays in mock mode.
+- The VM runs the real locker only. Mock mode (a fake locker inside the API) is for local development on a laptop.
 
 ## 2. The broker on the VM
 
-One time only. Run all of it from `~/iot-locker/Backend` **[VM]**.
-
-### 2.1 Open the port
-Lightsail → instance → **Networking** → **IPv4 Firewall** → **Add rule**: Custom, TCP, **8883**, any address. Never open 1883: it carries no encryption and stays inside Docker.
-
-### 2.2 Broker users and passwords
-This makes a random password for each of the three users. The API and bridge passwords go into `.env`, and the gateway password is printed once for the Pi. The ESP32 has no broker user.
+[setup.md](setup.md) sets the broker up as part of the VM: the 8883 firewall rule (section 2), the broker users and passwords (section 5), and the certificate copied from Caddy with its daily cron job (section 6). Check it **[VM]**:
 
 ```sh
-cd ~/iot-locker/Backend
-for u in api bridge gateway; do eval "PW_$u=$(openssl rand -hex 16)"; done
-sed -i "s|^MQTT_PASSWORD=.*|MQTT_PASSWORD=$PW_api|; s|^MQTT_BRIDGE_PASSWORD=.*|MQTT_BRIDGE_PASSWORD=$PW_bridge|" .env
-[ -f mosquitto/passwd ] || touch mosquitto/passwd
-docker run --rm -v "$PWD/mosquitto:/m" eclipse-mosquitto:2.0.20 sh -c "
-  mosquitto_passwd -b /m/passwd api $PW_api && mosquitto_passwd -b /m/passwd bridge $PW_bridge &&
-  mosquitto_passwd -b /m/passwd gateway $PW_gateway &&
-  (mosquitto_passwd -D /m/passwd node 2>/dev/null; true) &&
-  chown 1883:1883 /m/passwd && chmod 600 /m/passwd"
-echo "gateway: $PW_gateway"
+docker compose logs --tail 20 mosquitto     # ends with "Opening ipv4 listen socket on port 8883" and "mosquitto version 2.0.20 running"
 ```
 
-Copy the gateway password into your password manager, then `clear` the terminal. If you lose it, run the block again; it replaces all three (and removes the old `node` user, if there is one). Then put the new gateway password on the Pi, and restart the API and bridge (`docker compose --profile cloud --profile real up -d --force-recreate api bridge`).
-
-`mosquitto/passwd` and `mosquitto/certs/` are gitignored, so `git pull` never touches them.
-
-### 2.3 The broker's certificate
-`mosquitto/sync-cert.sh` copies Caddy's certificate for `DOMAIN` into `mosquitto/certs/`, and restarts the broker if it changed. Caddy must already have a certificate, so `https://<DOMAIN>/api/health/mode` has to work first.
-
-```sh
-sudo sh mosquitto/sync-cert.sh          # prints "broker certificate updated for <DOMAIN>"
-```
-
-Caddy renews the certificate about 30 days before it expires (every 60 days or so). The broker doesn't see the renewal by itself, so run the script daily:
-
-```sh
-sudo crontab -e
-# add this line, then save:
-0 4 * * * sh /home/ubuntu/iot-locker/Backend/mosquitto/sync-cert.sh >> /var/log/vault-cert.log 2>&1
-```
-
-When nothing changed it prints nothing, so the log stays short.
-
-### 2.4 Start the broker and check it
-```sh
-docker compose --profile real up -d mosquitto
-docker compose logs --tail 20 mosquitto
-```
-The log should end with `Opening ipv4 listen socket on port 8883` and `mosquitto version 2.0.20 running`. Only the broker is started here: the API keeps running in mock mode, and the bridge isn't started yet. That's enough to test the Pi (section 3), and then switch over (section 4).
+Lost the gateway password? Run setup.md section 5 again. It replaces all three passwords, so then put the new one on the Pi and run `docker compose up -d --force-recreate api bridge`.
 
 ## 3. The Pi gateway
 
-The Pi's whole setup (install, `.env`, run on boot, sensor pins, and the Pi side of every topic test) lives in the `Gateway` branch: **`SETUP.md`**, and one script, `bash setup.sh`. The Pi person needs two things from whoever runs the VM: the `DOMAIN` (for `MQTT_HOST`; use the name, not the IP, because the certificate is for the name) and the gateway password from 2.2.
+The Pi's whole setup (install, `.env`, run on boot, sensor pins, and the Pi side of every topic test) lives in the `Gateway` branch: **`SETUP.md`**, and one script, `bash setup.sh`. The Pi person needs two things from whoever runs the VM: the `DOMAIN` (for `MQTT_HOST`; use the name, not the IP, because the certificate is for the name) and the gateway password from setup.md section 5.
 
 Once it runs, check on the VM: `docker compose logs --tail 5 mosquitto` shows `New client connected ... as gateway (... u'gateway')`.
 
 ## 4. Switching the backend to the real locker
 
-The website then talks to the bridge and the real devices instead of the fake locker. **[VM]**
+A VM set up with [setup.md](setup.md) already runs the real locker (`COMPOSE_PROFILES=cloud,real`, no `MOCK_*` line). An old mock-mode VM switches over with setup.md section 10. Once it runs:
 
-```sh
-cd ~/iot-locker/Backend
-sed -i '/^MOCK_MODE=/d; /^MOCK_SEED=/d' .env
-docker compose --profile cloud --profile real up -d --build --force-recreate api bridge mosquitto caddy
-docker compose --profile cloud --profile real ps          # db, api, caddy, mosquitto and bridge: running
-docker compose logs --tail 20 bridge
-curl https://$(sed -n 's/^DOMAIN=//p' .env)/api/health/mode   # {"mock":false,"demo":false}
-```
-
-- Mosquitto reads `mosquitto/acl` only at startup. After the `enrol` → `enroll` rename, restart `mosquitto` together with the bridge (the `up -d --force-recreate` above does), and update the Pi in the same window, otherwise `enroll/cmd` is dropped silently.
 - The bridge publishes the retained `locker/gateway/waiting` list when it starts, so the Pi's log shows `waiting owners: [...]` right away.
-- From now on, run `git pull && docker compose --profile cloud --profile real up -d --build` to update, instead of the `--profile cloud` command in setup.md.
-- Back to mock mode: add `MOCK_MODE=1` to `.env`, run `docker compose --profile real stop bridge`, then run `docker compose --profile cloud up -d --force-recreate api`. The broker can keep running.
 - Until the Pi relays a node (a real ESP32 over I2C, or `NODE_I2C_ADDR=fake`), the bridge gets no telemetry, so the courier page says the locker is full, and no one answers unlock commands. You can stand in for the node by hand (section 6.2).
+- After a change to `mosquitto/acl` or a topic name: `docker compose restart mosquitto bridge`, and update the Pi in the same window, or messages are dropped silently.
 
 ## 5. Testing tools
 
@@ -115,7 +63,7 @@ cd ~/iot-locker/Backend
 BP=$(sed -n 's/^MQTT_BRIDGE_PASSWORD=//p' .env)
 watch_all() { docker compose exec -T mosquitto mosquitto_sub -h localhost -u bridge -P "$BP" -v -t "${1:-locker/#}"; }
 as_bridge() { docker compose exec -T mosquitto mosquitto_pub -h localhost -u bridge -P "$BP" -q 1 "$@"; }
-GW_PW=<the gateway password from 2.2>     # only for the node tests in 6.2 (the Pi publishes node/* as "gateway")
+GW_PW=<the gateway password from setup.md section 5>     # only for the node tests in 6.2 (the Pi publishes node/* as "gateway")
 as_node()   { docker compose exec -T mosquitto mosquitto_pub -h localhost -u gateway -P "$GW_PW" -q 1 "$@" </dev/null; }
 # stand-in node: answers every unlock command at once (the bridge gives the node only 5 s to answer)
 auto_ack()  { docker compose exec -T mosquitto mosquitto_sub -h localhost -u gateway -P "$GW_PW" -t locker/node/cmd |
@@ -164,7 +112,7 @@ Test the failure path by hand: `as_bridge -t locker/gateway/enroll/cmd -m '{"req
 Test it end to end (bridge on, `FAKE_EMBED=1`): open an invite link, accept, take the photos, and finish. The done step says the face was saved, and the Pi log shows the fetch. Or re-enroll from Settings → Face.
 
 **`locker/gateway/face`.** One message per face attempt: `{"attempt_id", "attempt", "compared", "best_user_id", "score", "match", "liveness": {"result"}, "final"}`. The Pi only sends a frame to the liveness service after a match. The bridge stores every attempt in `face_attempts`. The bridge unlocks the inside door when `match` is true, `liveness.result` is `pass` and `best_user_id` has a stored parcel.
-Test (bridge on): `as_gateway -t locker/gateway/face -m '{"attempt_id": "6f1c1b3e-0000-4000-8000-000000000001", "attempt": 1, "compared": 1, "best_user_id": 7, "score": 0.42, "match": false, "liveness": {"result": "skipped"}, "final": false}'`. It appears in `watch_all`, and as a row in the `face_attempts` table. To test an unlock: in mock mode run the `pickup_face_ok` scenario, or send the same command with `"match": true, "liveness": {"result": "pass"}` and the `best_user_id` of a real stored order.
+Test (bridge on): `as_gateway -t locker/gateway/face -m '{"attempt_id": "6f1c1b3e-0000-4000-8000-000000000001", "attempt": 1, "compared": 1, "best_user_id": 7, "score": 0.42, "match": false, "liveness": {"result": "skipped"}, "final": false}'`. It appears in `watch_all`, and as a row in the `face_attempts` table. To test an unlock, send the same command with `"match": true, "liveness": {"result": "pass"}` and the `best_user_id` of a real stored order.
 
 **`locker/gateway/feedback`.** `{"attempt_id", "result": "unlocked"|"denied", "compartment"}`, so the Pi's log shows how the bridge answered a face that passed. Sent for a face that passed: `unlocked` once the node acks, `denied` if the bridge refused (no stored parcel, busy, interlock).
 Test: `as_bridge -t locker/gateway/feedback -m '{"attempt_id": "x", "result": "denied"}'`. The Pi log shows `feedback: denied`.
@@ -179,7 +127,7 @@ Test (bridge on): `as_gateway -t locker/alert/face_failures -m '{"type": "face_f
 
 ### 6.2 ESP32 node (through the Pi) ↔ backend
 
-The Pi publishes these for the ESP32 (`node.py` in the Gateway branch). Without a node, test the bridge by standing in for it with `as_node` (section 5; `GW_PW` is the gateway password from 2.2), or run the Pi with `NODE_I2C_ADDR=fake`.
+The Pi publishes these for the ESP32 (`node.py` in the Gateway branch). Without a node, test the bridge by standing in for it with `as_node` (section 5; `GW_PW` is the gateway password from setup.md section 5), or run the Pi with `NODE_I2C_ADDR=fake`.
 
 | Topic | Direction | QoS / retained | What happens |
 |---|---|---|---|
@@ -211,8 +159,8 @@ These never leave the VM. Watch them with `watch_all 'locker/event/#'` and `watc
 
 | Topic | Direction | What it carries |
 |---|---|---|
-| `locker/web/request` | API → bridge | What a page asked for: `drop.start`, `drop.abort`, `pickup.unlock`, `admin.takeout`, `enroll.start`, `face.delete`, `alert.bad_codes` |
-| `locker/event/flow` | bridge → API | Each step of a drop-off, pickup or takeout (`compartment_assigned`, `door_closed`, `stored`, `unlocked`, `collected`, `timeout`, `full`, `error` + `reason`). The API forwards them to the courier and pickup pages as live updates. |
+| `locker/web/request` | API → bridge | What a page asked for: `drop.start`, `drop.abort`, `pickup.unlock`, `admin.takeout`, `admin.unlock` (Maintenance: any door, state untouched), `admin.free` (Maintenance: mark a compartment free, clears `fault`), `enroll.start`, `face.delete`, `alert.bad_codes` |
+| `locker/event/flow` | bridge → API | Each step of a drop-off, pickup, takeout or maintenance job (`compartment_assigned`, `door_closed`, `stored`, `unlocked`, `collected`, `done`, `freed`, `timeout`, `full`, `error` + `reason`). The API forwards them to the courier and pickup pages as live updates, and takeout and `maint` flows to the admin pages. |
 | `locker/event/compartment` | bridge → API | A compartment's new state: `free`, `unlocked_outside`, `stored`, `open_inside`, `fault` |
 | `locker/event/order` | bridge → API | An order's new status: `stored`, `collected`, `removed_by_admin`, ... |
 | `locker/event/enroll` | bridge → API | The Pi's enrollment answer, passed on |
@@ -230,13 +178,13 @@ The ESP32 has no network connection and no broker user. It talks I2C to the Pi, 
 | Symptom | Check |
 |---|---|
 | Pi: `[SSL: CERTIFICATE_VERIFY_FAILED]` | `MQTT_HOST` must be the `DOMAIN` name, not the IP. The Pi's clock must be right (`timedatectl`). The broker must have the current certificate: run `sudo sh mosquitto/sync-cert.sh` on the VM. |
-| Pi: connection refused or timed out | Port 8883 is missing from the Lightsail firewall, or the broker isn't running (`docker compose --profile real ps`). |
-| Pi: `Not authorized` / `bad user name or password` | The gateway password doesn't match `mosquitto/passwd`. Run 2.2 again, or check for a stray space in the Pi's `.env`. |
+| Pi: connection refused or timed out | Port 8883 is missing from the Lightsail firewall, or the broker isn't running (`docker compose ps`). |
+| Pi: `Not authorized` / `bad user name or password` | The gateway password doesn't match `mosquitto/passwd`. Run setup.md section 5 again, or check for a stray space in the Pi's `.env`. |
 | Connected, but a message never arrives | The access rules dropped it: a client may only publish and read the topics in `mosquitto/acl`. Check the topic spelling against section 6. |
 | Pi connects and disconnects every few seconds | Two copies of the gateway are running (same client ID). Stop the one in the terminal. |
 | Broker won't start, log says it can't load the certificate | Run `sudo sh mosquitto/sync-cert.sh`. The files in `mosquitto/certs/` must belong to user 1883. |
 | Health page says gateway down, but the Pi runs | The bridge isn't running (section 4), so nothing records the Pi's status. Check `docker compose logs --tail 50 bridge`. The status is retained, so the bridge picks it up as soon as it starts. |
 | Website says "The locker is offline right now" (`503 locker_offline`) | The API can't reach the broker: `MQTT_PASSWORD` in `.env` doesn't match the `api` user, or the broker is down. `docker compose logs --tail 20 api` shows `mqtt down (...)`. |
 | Every unlock ends in `node_unavailable`, and the Pi logs `dropped stale node/cmd` | The Pi's clock is off, so every command looks stale. `timedatectl` on the Pi must show `System clock synchronized: yes`. |
-| Courier page always says the locker is full | The bridge has no telemetry from the node (it needs at least one reading), or a compartment isn't `free` (admin page). |
+| Courier page always says the locker is full | The bridge has no telemetry from the node (it needs at least one reading), or no compartment is `free`. Clear a `fault` on the admin Maintenance page. |
 | `git pull` on the VM complains about `mosquitto/` | Only `passwd` and `certs/` belong to user 1883, and both are gitignored. If something else changed owner, run `sudo chown -R ubuntu:ubuntu mosquitto/acl mosquitto/mosquitto.conf mosquitto/sync-cert.sh`. |

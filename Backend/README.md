@@ -6,7 +6,7 @@ This is the server for the smart parcel locker. It runs on a cloud host, togethe
 2. **Bridge**, the "brain" of the locker. It decides which compartment to use, sends the unlock commands to the hardware, and watches the weight and door sensors to tell when a parcel went in or came out.
 3. **Database** (PostgreSQL + TimescaleDB). It stores users, orders, notifications, alerts and sensor history.
 
-You don't need any hardware to work on it. **Mock mode** fakes the locker so the frontend can be built and tested on a laptop.
+The cloud VM runs the real locker. For work on a laptop without hardware, **mock mode** fakes the locker (local development only, never on the VM).
 
 ## How the pieces talk
 
@@ -24,12 +24,12 @@ You don't need any hardware to work on it. **Mock mode** fakes the locker so the
 
 The specs it was built from (the MQTT topics, requirements and schema) live in the project's `docs/` folder, which is outside this repo. `schema.sql` here is a copy of `docs/schema.sql`, so if you change one, change the other.
 
-## Quick start (mock mode, no hardware)
+## Quick start (laptop, mock mode)
 
 You need [Docker](https://docs.docker.com/get-docker/) and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-cp .env.example .env                                     # MOCK_MODE=1 and MOCK_SEED=1 (demo users) are already set
+cp .env.example .env                                     # then uncomment MOCK_MODE=1 and MOCK_SEED=1 (demo users)
 docker compose up -d db                                  # starts the database and creates the tables
 uv run --env-file .env uvicorn app.main:app --port 9000  # starts the API with the fake locker
 ```
@@ -102,8 +102,8 @@ mqtt.md          step-by-step guide for the broker and the Pi gateway, with a te
 
 `.env.example` lists every setting with a comment. The ones that matter:
 
-- `MOCK_MODE=1` turns on the fake locker. Delete the line on the real locker.
-- `MOCK_SEED=1` (only with `MOCK_MODE`) adds demo users and orders and the no-Discord dev login, for local development and the smoke test. **Leave it unset on a deployment that real people sign in to:** accounts then come from Discord (set `SUPERADMIN_DISCORD_ID`), and the `/api/mock/*` tools need a superadmin. The superadmin also gets a "Wipe test data" button on the Health page that erases everything except the users (mock mode only).
+- `COMPOSE_PROFILES` (VM only) lists the compose profiles a plain `docker compose up -d` starts: `cloud,real` on the VM, plus `dashboard` for Grafana.
+- `MOCK_MODE=1` and `MOCK_SEED=1` are commented out. Uncomment them on a laptop only: they turn on the fake locker, demo users and orders, and the no-Discord dev login (needed by the smoke test). Never on the VM.
 - `JWT_SECRET` signs login tokens. Use a long random string in production.
 - `FRONTEND_URL` is where the website runs. It's used for CORS and login redirects.
 - `API_URL` is this server's public address. Discord sends people back to `API_URL/api/auth/discord/callback`.
@@ -119,71 +119,45 @@ mqtt.md          step-by-step guide for the broker and the Pi gateway, with a te
 
 ## Deploying to the cloud
 
-**Step-by-step Lightsail guide, with updating, backups, pausing and cost: [setup.md](setup.md).** The summary below is the short version.
+**Step-by-step Lightsail guide with copy-paste commands, plus updating, backups, pausing and cost: [setup.md](setup.md).** In short:
 
-Both ways need a Linux VM with Docker (any VPS: 1 vCPU and 1 GB RAM is enough), with ports 80 and 443 open. Caddy (`--profile cloud`) gives the API HTTPS with a free Let's Encrypt certificate. You don't need to buy a domain: `<your-ip-with-dashes>.sslip.io` (for example `203-0-113-7.sslip.io`) points at your VM.
+1. An Ubuntu VM with Docker (2 GB RAM) and a static IP, with ports 22, 80, 443 and 8883 open. Never open 1883.
+2. `cp .env.example .env`, then set `COMPOSE_PROFILES=cloud,real`, the secrets, `DOMAIN=<ip-with-dashes>.sslip.io` (no domain to buy), `API_URL=https://<DOMAIN>`, `FRONTEND_URL`, the Discord values and `SUPERADMIN_DISCORD_ID`. `API_URL` must be the public HTTPS address, because the gateway downloads enrollment photos from it.
+3. Give each broker user (`api`, `bridge`, `gateway`) its own random password: `api` and `bridge` go in `.env`, `gateway` goes on the Pi. The ESP32 has no broker user.
+4. `docker compose up -d --build db api caddy`, wait until Caddy has the certificate, run `sudo sh mosquitto/sync-cert.sh` (and daily from cron), then `docker compose up -d`. This starts the database, API, Caddy, broker and bridge.
+5. `curl https://<DOMAIN>/api/health/mode` returns `{"mock":false,"demo":false}`.
+6. Deploy the frontend (see the `Frontend` branch README) with `VITE_API_URL=https://<DOMAIN>`.
 
-### Mock mode (demo, no hardware)
+To update: `git pull && docker compose up -d --build`.
 
-Anyone who can open the site can sign in as any demo user, **including the superadmin**, and run mock scenarios. The data is fake, so that's fine for a demo; just don't put real people's data in it.
-
-1. Get the code onto the VM. The repo is private, so either:
-   - run `gh auth login` on the VM, then `gh repo clone enderpalm/iot-locker -- -b Backend && cd iot-locker/Backend` (a classic token with `repo` scope also works; fine-grained tokens can't reach a repo you're only a collaborator on), or
-   - copy it from your laptop: `scp -r Backend/Backend <user>@<vm-ip>:~/locker` (skip `.venv/`), then `cd ~/locker`.
-2. `cp .env.example .env`, then set:
-   ```
-   MOCK_MODE=1
-   # no MOCK_SEED: real Discord sign-in on the simulated locker. Needs the Discord values and SUPERADMIN_DISCORD_ID below.
-   JWT_SECRET=<64 random chars: openssl rand -hex 32>
-   DB_PASSWORD=<random>         # set before the first `up`, the database keeps it
-   DOMAIN=203-0-113-7.sslip.io
-   API_URL=https://203-0-113-7.sslip.io
-   FRONTEND_URL=https://<your-project>.vercel.app   # exact, no trailing slash
-   ```
-   Discord values are optional in mock mode. With them, real Discord sign-in works next to the demo buttons. Add `https://<DOMAIN>/api/auth/discord/callback` to the app's redirects.
-3. `docker compose --profile cloud up -d --build`
-4. Check: `curl https://<DOMAIN>/api/health/mode` returns `{"mock":true}`. The first start can take a minute while Caddy gets the certificate (`docker compose logs caddy`).
-5. Deploy the frontend (see the `Frontend` branch README) with `VITE_API_URL=https://<DOMAIN>`.
-
-To update: `git pull && docker compose --profile cloud up -d --build`. To reset the demo data: `docker compose down -v` then step 3. `-v` deletes the database volume, and mock mode seeds a fresh one on start. Caddy's certificates are in their own volume, so `-v` also removes those; it's fine now and then, but Let's Encrypt limits how often you can re-issue. To keep them, run `docker compose down`, `docker volume rm backend_pgdata` (check the name with `docker volume ls`), then step 3.
-
-### Real locker
-
-**Step-by-step guide for the broker, the Pi gateway and a test for every MQTT topic: [mqtt.md](mqtt.md).** In short:
-
-1. Do the mock-mode steps above. `API_URL` must be the public HTTPS address, because the gateway downloads enrollment photos from it.
-2. Give each broker user (`api`, `bridge`, `gateway`) its own random password. The `api` and `bridge` passwords go in `.env` (`MQTT_PASSWORD`, `MQTT_BRIDGE_PASSWORD`), the `gateway` one on the Pi (mqtt.md, step 2.2). The ESP32 has no broker user.
-3. Broker certificate: `sudo sh mosquitto/sync-cert.sh` copies Caddy's certificate for `DOMAIN` into `mosquitto/certs/` (gitignored). Run it daily from cron so the broker follows Caddy's renewals (mqtt.md, step 2.3).
-4. Open port 8883 (MQTT over TLS). Port 1883 stays inside Docker.
-5. Delete `MOCK_MODE` from `.env`, then `docker compose --profile cloud --profile real up -d --build`. This starts the database, API, Caddy, broker and bridge.
-
-Only the Pi gateway connects to `<DOMAIN>:8883`, with the `gateway` broker user. It publishes `locker/node/*` for the ESP32.
+Only the Pi gateway connects to `<DOMAIN>:8883`, with the `gateway` broker user. It publishes `locker/node/*` for the ESP32. The broker, the Pi and a test for every MQTT topic are covered in [mqtt.md](mqtt.md).
 
 Real mode needs Linux, because the MQTT library doesn't run on Windows' default event loop. On Windows, run it through Docker.
 
-To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` block at the end of `app/main.py`, and `MOCK_MODE` from `.env`.
+To remove mock mode entirely, delete `app/mock/`, the `if settings.MOCK_MODE` block at the end of `app/main.py`, and the `MOCK_*` lines in `.env.example`.
 
 ## Dashboard
 
 Grafana shows live and historical sensor data (load cells, doors, presence, alerts, pickups). It reads only views and time series through the read-only database role `grafana_ro`, so it never sees names.
 
-Grafana has its own profile, `dashboard`, so a routine `--profile cloud` update never starts it with a default password. Without the profile, `/grafana/` just returns 502. Do the steps in this order:
+Grafana has its own profile, `dashboard`, so a routine update never starts it with a default password. Without the profile, `/grafana/` just returns 502. Do the steps in this order:
 
 1. Set `GRAFANA_ADMIN_PASSWORD` and `GRAFANA_DB_PASSWORD` in `.env`.
 2. Give the database role its password, once: `docker compose exec db psql -U vault -d vault -c "ALTER ROLE grafana_ro LOGIN PASSWORD '<GRAFANA_DB_PASSWORD>'"`
-3. `docker compose --profile cloud --profile dashboard up -d grafana caddy`
+3. Add it: `sed -i 's|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=cloud,real,dashboard|' .env && docker compose up -d grafana caddy`
 4. Open `https://<DOMAIN>/grafana/` and log in as `admin` with `GRAFANA_ADMIN_PASSWORD`. The dashboard is "Anti-Fanum Tax Vault" in the folder "Vault".
 
 Grafana refuses to start without `GRAFANA_ADMIN_PASSWORD`. If it was ever started without one, the password is already stored in `grafanadata`: reset it once with `docker compose exec grafana grafana cli admin reset-admin-password <new>`.
 
-The real locker doesn't exist yet, so fill the panels with demo data. Use it only on a demo database, before the real locker is connected. Re-running tops up the demo rows (another copy of the sensor rows each time); it doesn't reset the sensor history.
+`grafana/demo-data.sql` fills the panels with demo data, for a local demo database only. **Never run it on the VM:** it mixes fake rows into the real locker's history. Re-running tops up the demo rows (another copy of the sensor rows each time); it doesn't reset the sensor history.
 
 `docker compose exec -T db psql -U vault -d vault < grafana/demo-data.sql`
 
 ## To be done
 
 **Missing features**
-- [x] Admin endpoints (`app/routes/admin.py`): overview, orders and overdue, takeout, users (role, warning, timeout, delete), Pi-camera face capture, alerts, invites, health, and `/api/events/admin`.
+- [x] Admin endpoints (`app/routes/admin.py`): overview, orders and overdue, takeout, users (role, warning, timeout, delete), Pi-camera face capture, alerts (with acknowledge all, `POST /api/admin/alerts/ack-all`), invites, health, and `/api/events/admin`.
+- [x] Maintenance (`/api/admin/maintenance`): unlock any door (`POST /api/admin/doors/{door}/unlock`, still behind the interlock, compartment state untouched) and mark a compartment free (`POST /api/admin/compartments/{n}/free`, clears `fault`; a stored parcel becomes `removed_by_admin` and its owner is told). Both are logged in the events table, on the page, and in the Discord log channel.
 - [x] Face pickup in the bridge: a match with liveness pass unlocks the user's oldest stored parcel (mock scenarios `pickup_face_ok`, `pickup_liveness_fail`).
 - [ ] Pi-camera enrollment: the API, bridge and mock are done (`gateway/enroll/cmd capture`). The real gateway doesn't handle `capture` yet, and the bridge doesn't refuse while the camera is busy with a pickup.
 - [ ] Health: Device status changes aren't pushed on `/api/events/admin` yet, so the health page has to re-fetch.
@@ -193,9 +167,10 @@ The real locker doesn't exist yet, so fill the panels with demo data. Use it onl
 - [ ] The face model and camera on the Pi (see the `Gateway` branch). The gateway's MQTT and enrollment plumbing works, but `embed()` is a stub.
 
 **Deployment**
-- [x] Cloud VM: AWS Lightsail, running mock mode with real Discord sign-in behind Caddy's HTTPS ([setup.md](setup.md)).
-- [x] Broker certificate renewal: `mosquitto/sync-cert.sh` from a daily cron job copies Caddy's renewed certificate and restarts the broker ([mqtt.md](mqtt.md), step 2.3).
-- [ ] Switch the VM to the real locker and connect the Pi gateway ([mqtt.md](mqtt.md), sections 2 to 4).
+- [x] Cloud VM: AWS Lightsail with Caddy's HTTPS and real Discord sign-in ([setup.md](setup.md)).
+- [x] Broker certificate renewal: `mosquitto/sync-cert.sh` from a daily cron job copies Caddy's renewed certificate and restarts the broker ([setup.md](setup.md), section 6).
+- [ ] Real testing: the VM runs real mode (an old mock-mode VM switches with [setup.md](setup.md) section 10). Connect the Pi gateway and tune `PRESENT_G`/`STABLE_TOL_G` on the real scales.
+- [ ] `tests/smoke_mock.py` has no Maintenance or acknowledge-all checks; they're covered by `tests/test_face_pickup.py`.
 
 Tip: some Windows machines reserve ports 8000 and 8883, so run the API on 9000 locally. A Linux host doesn't have this problem.
 
