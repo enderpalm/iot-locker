@@ -319,15 +319,35 @@ def open_light():
     if not LIGHT_I2C_ADDR:
         return log.info("LIGHT_I2C_ADDR empty: no light sensor, gateway/light and after-hours alert are off")
     from smbus2 import SMBus, i2c_msg
-    addr, bus = int(LIGHT_I2C_ADDR, 0), SMBus(1)
-    bus.write_byte(addr, 0x10)
-    time.sleep(0.18)                        # BH1750 first high-res integration (~120-180 ms)
+    addr, bus, awake = int(LIGHT_I2C_ADDR, 0), SMBus(1), [False]
 
-    def read() -> float:
+    def wake():
+        bus.write_byte(addr, 0x10)          # Continuous H-Res Mode (1 lx)
+        time.sleep(0.18)                    # BH1750 first high-res integration (~120-180 ms)
+        awake[0] = True
+
+    def raw_read() -> tuple[int, int]:
         msg = i2c_msg.read(addr, 2)
         bus.i2c_rdwr(msg)
-        hi, lo = list(msg)
-        return (hi << 8 | lo) / 1.2
+        return tuple(msg)
+
+    def read() -> float:
+        try:
+            if not awake[0]:
+                wake()
+            hi, lo = raw_read()
+            if hi == 0 and lo == 0:
+                wake()                      # recover if BH1750 reset into Power-Down mode
+                hi, lo = raw_read()
+            return (hi << 8 | lo) / 1.2
+        except OSError:
+            awake[0] = False
+            raise
+
+    try:
+        wake()
+    except OSError as err:
+        log.warning("BH1750 initial wake failed (%s); will auto-wake on next read", err)
     return read
 
 

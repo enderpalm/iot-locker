@@ -509,6 +509,43 @@ def test_local_two_scale_antispoof_ensemble_and_focus_guard(tmp_path, monkeypatc
     assert sent == [] and "move back" in gw.last_ai["status"]
 
 
+def test_bh1750_auto_rewakes_after_zero_powerdown_and_i2c_glitch(monkeypatch):
+    """open_light() re-sends 0x10 if BH1750 resets to Power-Down (0x00, 0x00) or throws OSError."""
+    import sys, types
+    wakes, seq = [], iter([(0, 0), (0, 120), OSError("bus glitch"), (0, 60)])
+
+    class FakeMsg:
+        def __init__(self): self.data = (0, 0)
+        def __iter__(self): return iter(self.data)
+
+    class FakeBus:
+        def __init__(self, _n): pass
+        def write_byte(self, addr, cmd): wakes.append((addr, cmd))
+        def i2c_rdwr(self, msg):
+            nxt = next(seq)
+            if isinstance(nxt, Exception):
+                raise nxt
+            msg.data = nxt
+
+    fake_smbus = types.SimpleNamespace(SMBus=FakeBus, i2c_msg=types.SimpleNamespace(read=lambda a, n: FakeMsg()))
+    monkeypatch.setitem(sys.modules, "smbus2", fake_smbus)
+    monkeypatch.setattr(hardware, "LIGHT_I2C_ADDR", "0x23")
+    monkeypatch.setattr(hardware.time, "sleep", lambda _: None)
+
+    read = hardware.open_light()
+    assert wakes == [(0x23, 0x10)]
+    # First read gets (0, 0) -> auto-rewakes and re-reads (0, 120) -> 100.0 lux
+    assert read() == 100.0 and len(wakes) == 2
+    # Transient OSError marks asleep -> next read re-wakes and returns 50.0 lux
+    try:
+        read()
+        assert False, "expected OSError"
+    except OSError:
+        pass
+    assert read() == 50.0 and len(wakes) == 3
+
+
+
 
 
 
