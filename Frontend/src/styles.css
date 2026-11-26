@@ -61,6 +61,9 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
   .grid-3 { grid-template-columns: repeat(3, 1fr); }
   .grid-4 { grid-template-columns: repeat(4, 1fr); }
 }
+/* Dashboard "Right now": 2 compartments + presence + light. 2 x 2 beside the admin sidebar, one row when wide. */
+@media (min-width: 560px) { .grid-now { grid-template-columns: 1fr 1fr; } }
+@media (min-width: 1200px) { .grid-now { grid-template-columns: repeat(4, 1fr); } }
 .narrow { max-width: 520px; margin-inline: auto; }
 
 /* ===== Top bar ===== */

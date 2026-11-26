@@ -677,14 +677,18 @@ export function AdminDashboard() {
     {err && <Banner tone="danger">{err}</Banner>}
 
     <div className="sec"><h2>Right now</h2><span className="muted small">updates every 30 s and on every locker event</span></div>
-    <div className="grid grid-3">
+    <div className="grid grid-now">
       {data.compartments.map(c => { const v = compartmentView(c.state); return (
         <div key={c.compartment} className="card"><div className="spread"><span className="label">Compartment {c.compartment}</span><Chip status={v.chip} label={v.label} /></div>
           <div className="big">{kg(c.grams)}</div><div className="small muted" style={{ marginTop: 6 }}>{c.order_id ? `Order #${c.order_id}` : 'Empty'} · changed {ago(c.updated_at)}</div></div>
       ) })}
-      <div className="card"><div className="spread"><span className="label">At the locker</span>{e.present ? <Chip status="waiting" label="Someone there" /> : <Chip status="online" label="Nobody there" />}</div>
-        <div className="big">{e.lux == null ? 'no reading' : `${Math.round(e.lux)} lx`}</div>
+      {/* The time-of-flight sensor only says whether someone is in front of the locker: a yes/no, no distance. */}
+      <div className="card"><span className="label">Presence</span>
+        <div className="big" style={{ fontSize: '1.7rem' }}>{e.present == null ? 'no reading' : e.present ? 'Someone there' : 'Nobody there'}</div>
         <div className="small muted" style={{ marginTop: 6 }}>{e.last_present_at ? `Last person ${ago(e.last_present_at)}` : 'Nobody seen yet'}</div></div>
+      <div className="card"><span className="label">Light</span>
+        <div className="big">{e.lux == null ? 'no reading' : `${Math.round(e.lux)} lx`}</div>
+        <div className="small muted" style={{ marginTop: 6 }}>at the locker</div></div>
     </div>
     <div className="grid grid-2">
       <section className="card span-all"><div className="spread"><h3 style={{ margin: 0 }}>Load cells</h3><Legend items={[['Compartment 1', COMP_COLOUR[0]], ['Compartment 2', COMP_COLOUR[1]]]} /></div>
