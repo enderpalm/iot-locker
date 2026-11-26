@@ -89,7 +89,8 @@ struct DoorCfg {
 
 // ponytail: unlockedDeg/lockedDeg are placeholders, the same 20/110 for all
 // four doors. Each latch needs its own pair, read off tools/servo_test with the
-// arm fitted ('p' prints this table). Flashing as-is will stall a servo against
+// arm fitted ('p' prints each latch's pair as its last two numbers; see
+// wiring.md section 5). Flashing as-is will stall a servo against
 // its end stop. reedActiveLow is also unverified for doors 1-3; tools/reed_test
 // 'c' calibrates it.
 static DoorCfg DOOR[4] = {

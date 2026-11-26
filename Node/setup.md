@@ -7,6 +7,8 @@
 
 ต่างจากสเก็ตช์ใน [`tools/`](tools/) (`reed_test`, `sensor_test`, `servo_test`) ที่เป็นแค่เครื่องมือไล่ฮาร์ดแวร์ อันนี้คือของจริงที่รันบนตู้
 
+คู่มือต่อสายทีละขั้นฉบับภาษาอังกฤษ พร้อมเลขขาบน header (J1/J3) และคำสั่งทดสอบของแต่ละสเก็ตช์ อยู่ที่ [`wiring.md`](wiring.md)
+
 **node ถืออะไรบ้าง** — servo 4 ตัว, reed 4 ตัว, HX711 2 ชุด, LED บอกช่อง 2 ดวง
 **Pi ถืออะไรบ้าง** — กล้อง, PIR, BH1750, MPU6050, LED matrix, face AI
 
@@ -199,7 +201,9 @@ servo แต่ละตัวมีสามเส้น
 
 ### เช็กก่อนไปต่อ
 
-แฟลช `tools/servo_test` แล้วหาสององศาของแต่ละประตูตามขั้นตอนใน [`tools/README.md`](tools/README.md) จบแล้วพิมพ์ `p` จะได้ตารางมา **จดองศาปลดล็อกกับล็อกของทั้งสี่ประตูไว้**
+ใน `tools/servo_test/servo_test.ino` servo #3 กับ #4 ถูกคอมเมนต์ไว้ในตาราง `LATCH[]` ลบ `//` หน้าสองบรรทัด `c2_` ก่อน
+
+แฟลช `tools/servo_test` แล้วหาสององศาของแต่ละประตูตามขั้นตอนใน [`tools/README.md`](tools/README.md) จบแล้วพิมพ์ `p` จะได้บรรทัดละประตู เช่น `{"c1_out", 15, 30, 120},` สองเลขท้ายคือองศาปลดล็อกกับล็อก (`-1` แปลว่ายังไม่ได้กด `u` หรือ `k`) **จดองศาปลดล็อกกับล็อกของทั้งสี่ประตูไว้** ค่าอยู่ใน RAM รีเซ็ตแล้วหาย
 
 ---
 
@@ -247,22 +251,34 @@ sudo raspi-config
 - `Would you like a login shell to be accessible over serial?` → **No**
 - `Would you like the serial port hardware to be enabled?` → **Yes**
 
+หรือสั่งแบบไม่ต้องเปิดเมนู (`Gateway/setup.sh` เปิดแค่ฮาร์ดแวร์ UART ไม่ได้ปิด login console ให้ จึงต้องสั่งบรรทัดแรกเอง)
+
+```bash
+sudo raspi-config nonint do_serial_cons 1   # ปิด login console บนพอร์ตอนุกรม
+sudo raspi-config nonint do_serial_hw 0     # เปิดฮาร์ดแวร์พอร์ตอนุกรม
+sudo reboot
+```
+
 รีบูต แล้วเช็กว่าพอร์ตโผล่
 
 ```bash
-ls -l /dev/serial0
+ls -l /dev/serial0 /dev/ttyAMA*
 ```
+
+บน Pi 5 UART ของขา GPIO 14/15 คือ **`/dev/ttyAMA0`** ส่วน `/dev/ttyAMA10` คือช่องดีบัก 3 ขาข้างพอร์ต HDMI และ `/dev/serial0` ชี้ไปที่ช่องดีบักนั้น **อย่าใช้ `serial0`** ถ้าไม่มี `/dev/ttyAMA0` ให้เพิ่ม `dtparam=uart0=on` ใน `/boot/firmware/config.txt` แล้วรีบูต อย่าใส่ `enable_uart=1` บน Pi 5 เพราะมันจะย้าย console มาที่ GPIO 14/15
 
 ### 7.3 บอก gateway ว่าใช้พอร์ตไหน
 
 ใน `.env` ของ Gateway
 
 ```
-NODE_SERIAL_PORT=/dev/serial0
+NODE_SERIAL_PORT=/dev/ttyAMA0
 NODE_BAUD=115200
 ```
 
-จะใช้สาย USB แทนสาย GPIO ก็ได้ ตั้งเป็น `/dev/ttyUSB0` หรือ `/dev/ttyACM0` แต่ตอนพัฒนาผมแนะนำสาย GPIO เพราะ USB จะได้ว่างไว้แฟลชและดู log
+แล้ว `sudo systemctl restart vault-gateway`
+
+**ใช้สาย USB ของ ESP32 แทนสาย GPIO ไม่ได้** เฟิร์มแวร์พูดโปรโตคอลเฉพาะบน GPIO 1/2 ส่วนช่อง USB ทั้งสองช่องเป็นสายแฟลชกับ log ถ้าตั้ง `NODE_SERIAL_PORT` เป็น `/dev/ttyUSB0` หรือ `/dev/ttyACM0` Pi จะได้แต่ข้อความ log ไม่ใช่เฟรม
 
 ---
 
@@ -338,22 +354,23 @@ static SlotCfg SLOT[2] = {
 | เปิดสองประตูของตู้เดียวกันพร้อมกัน | `[alert] interlock_fault` |
 | ทิ้งประตูเปิดไว้ 2 นาที | `[alert] door_left_open` |
 
-ตอนนี้ยังไม่มีใครรับเฟรม เฟรม R จะค้างในคิวแล้วขึ้น `[link] down` ซึ่งถูกต้อง
+ตอนนี้ยังไม่มีใครรับเฟรม เฟรม R จะค้างในคิว ซึ่งถูกต้อง log จะไม่ขึ้น `[link] down` เพราะข้อความนั้นพิมพ์เฉพาะตอนลิงก์ที่เคยขึ้นแล้วหลุด
 
 ### 10.3 ชั้นโปรโตคอล — ต่อ Pi แล้ว
 
 บน Pi
 
 ```bash
-cd ~/iot-locker/Gateway
-uv run --env-file .env python gateway.py
+sudo systemctl restart vault-gateway
 ```
+
+อย่ารัน `gateway.py` เองซ้อนตอนที่ service ทำงานอยู่ สองโปรแกรมจะแย่งพอร์ตอนุกรมและ MQTT client ID `gateway` กัน
 
 ควรเห็นฝั่ง ESP32 ขึ้น
 
 ```
-[link] SYNC from Pi, answering HELLO
 [link] up
+[link] SYNC from Pi, answering HELLO
 ```
 
 จากนั้นลองสั่งปลดล็อกจากฝั่ง Pi แล้วดูว่า `[latch] c1_out unlocked, ttl 60s` ขึ้น และพอปิดประตูแล้ว `[latch] c1_out relocked by itself` ตามมา
@@ -381,7 +398,8 @@ uv run --env-file .env python gateway.py
 |---|---|
 | self test FAIL | ปัญหาอยู่ในโค้ด ไม่ใช่สาย ส่ง log มาให้ดู |
 | ไม่มีอะไรขึ้นเลยตอนบูต | ตั้ง USB CDC On Boot ไม่ตรงกับช่อง USB ที่เสียบ |
-| `[link] down` ตลอดแม้ต่อ Pi แล้ว | TX↔RX ไม่ไขว้ หรือ Pi ยังเปิด login console อยู่ (ข้อ 7.2) หรือลืมกราวด์ร่วม |
+| ไม่ขึ้น `[link] up` เลยแม้ต่อ Pi แล้ว | TX↔RX ไม่ไขว้ หรือ Pi ยังเปิด login console อยู่ (ข้อ 7.2) หรือ `NODE_SERIAL_PORT` ไม่ใช่ `/dev/ttyAMA0` (ข้อ 7.3) หรือลืมกราวด์ร่วม |
+| servo ไม่ขยับเลยสักตัว | ไฟ 5 V ของ servo ไม่ได้เปิด หรือขั้วลบของแหล่งจ่ายไม่ได้ต่อราง GND |
 | ESP32 รีบูตตอน servo ขยับ | จ่ายไฟ servo จากบอร์ด ต้องใช้แหล่งจ่ายแยก (ข้อ 2) |
 | น้ำหนักค้างไม่ขยับ | เชิงกล — แผ่นสองแผ่นแตะกัน หรือสกรูอยู่ปลายเดียวกัน (ข้อ 4.3) |
 | น้ำหนักกระโดดเป็นกิโล | `countsPerGram` ผิด คาลิเบรตใหม่ด้วยมวล 10–20% ของพิกัดขึ้นไป |
@@ -396,4 +414,4 @@ uv run --env-file .env python gateway.py
 
 **ค่าคาลิเบรตเก็บในโค้ด** ไม่ได้เก็บใน NVS แก้แล้วต้องแฟลชใหม่ ถ้าต้องการให้ `TARE` จากฝั่ง Pi อยู่ถาวรข้ามการรีบูต ต้องเพิ่ม Preferences เข้ามา
 
-**ยังไม่ได้คอมไพล์** เครื่องที่เขียนไม่มีคอมไพเลอร์ ตรวจได้แค่โครงสร้างกับลำดับการประกาศ ถ้า Verify แล้วมี error ส่งมาทั้งก้อน
+**คอมไพล์ผ่านแล้ว** ทั้งเฟิร์มแวร์และสเก็ตช์ใน `tools/` บิลด์ผ่านด้วย PlatformIO (`uv run pio run -e uart` ใน `Node/`, ESP32 core 2.0.17) ถ้า Verify ใน Arduino IDE แล้วมี error ส่งมาทั้งก้อน
