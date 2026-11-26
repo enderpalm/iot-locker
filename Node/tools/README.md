@@ -8,7 +8,8 @@ wait for Enter. Wiring and the step-by-step test for each sketch are in
 [`../wiring.md`](../wiring.md).
 
 PlatformIO can flash them too, from `Node/`:
-`PLATFORMIO_SRC_DIR=tools/reed_test uv run pio run -e uart -t upload`.
+`PLATFORMIO_SRC_DIR=tools/reed_test uv run pio run -e uart -t upload`
+(`-e usb` if the cable is in the socket marked USB; see `../wiring.md` §0).
 
 They exist because most of the node's configuration cannot be derived, only
 measured: servo angles depend on how the arm sits on the bolt, reed polarity

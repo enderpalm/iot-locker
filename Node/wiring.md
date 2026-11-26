@@ -35,36 +35,68 @@ first.
 
 ### How to flash a sketch and read its log
 
-Plug the USB cable into the socket marked **UART** for this whole guide. That
-socket carries the log to your computer.
+The board has two USB-C sockets, and either one works for this guide. Pick one
+and use the settings that match it everywhere. The log comes out of the socket
+you flashed through.
+
+| Socket | PlatformIO | Arduino IDE *USB CDC On Boot* | Port on Linux |
+|---|---|---|---|
+| marked **UART** | `-e uart` | *Disabled* | `/dev/ttyUSB0` or `/dev/ttyACM0` |
+| marked **USB** | `-e usb` | *Enabled* | `/dev/ttyACM0` |
+
+With the wrong setting, the flash still works, but the log goes out of the
+other socket and the monitor stays blank.
 
 **Arduino IDE:** open the sketch's `.ino` file. Set *Tools → Board* to
-*ESP32S3 Dev Module* and *Tools → USB CDC On Boot* to *Disabled*. Upload, then
-open the Serial Monitor at **115200** baud with the line ending set to
+*ESP32S3 Dev Module* and *Tools → USB CDC On Boot* as in the table. Upload,
+then open the Serial Monitor at **115200** baud with the line ending set to
 **Newline**. The bring-up sketches read a command when you press Enter. With
 "No line ending", some prompts wait forever.
 
-**PlatformIO**, from `Node/` (run `uv sync` once first, see `README.md`):
+**PlatformIO**, from `Node/` (run `uv sync` once first, see `README.md`). The
+examples use the USB socket; change `-e usb` to `-e uart` for the other one:
 
 ```sh
-uv run pio run -e uart -t upload && uv run pio device monitor           # the firmware
-PLATFORMIO_SRC_DIR=tools/reed_test uv run pio run -e uart -t upload     # a bring-up sketch
-uv run pio device monitor                                               # its log
+uv run pio run -e usb -t upload && uv run pio device monitor            # the firmware
+PLATFORMIO_SRC_DIR=tools/reed_test uv run pio run -e usb -t upload      # a bring-up sketch
+uv run pio device monitor                                               # its log (Ctrl+C quits)
 ```
 
 Change `tools/reed_test` to `tools/sensor_test` or `tools/servo_test` for the
-other two.
+other two. After a flash the board resets and drops off USB for a moment; if
+the monitor can't open the port, run it again. Type `?` in a bring-up sketch
+to see its commands.
 
-**On WSL2**, Linux can't see the board's USB port until you share it. In an
-admin PowerShell on Windows:
+**On WSL2**, three things have to be in place before Linux can see the board:
 
-```powershell
-usbipd list                              # find the board's BUSID, e.g. 2-3
-usbipd bind --busid 2-3                  # once per board
-usbipd attach --wsl --busid 2-3          # every time you plug it in
-```
+1. **usbipd-win shares the board with WSL.** In a PowerShell on Windows:
 
-Flashing from Arduino IDE on Windows avoids this.
+   ```powershell
+   usbipd list                                      # find the ESP32 (303a:1001), note its BUSID, e.g. 2-2
+   usbipd bind --busid 2-2                          # once per board, as Administrator
+   usbipd attach --wsl --busid 2-2 --auto-attach    # every time; leave the window open
+   ```
+
+   `--auto-attach` re-attaches the board after each reset. The USB socket
+   needs it, because the board disconnects every time it resets.
+2. **WSL runs systemd**, so the serial driver loads and the port belongs to
+   the `dialout` group. Without it there is no `/dev/ttyACM0`, and PlatformIO
+   falls back to `/dev/ttyS0` ("the port doesn't exist"). Add this to
+   `/etc/wsl.conf`, then run `wsl --shutdown` in PowerShell and reopen WSL:
+
+   ```ini
+   [boot]
+   systemd=true
+   ```
+3. **`ls -l /dev/ttyACM0`** shows `root dialout`, and you are in `dialout`
+   (`id -nG`).
+
+`[env:usb]` in `platformio.ini` uploads with `--no-stub`, because esptool's
+helper program gets no replies over usbipd ("No serial data received" right
+after "Stub running"). If you see that message with the UART socket, add the
+same `upload_flags = --no-stub` line to `[env:uart]`.
+
+Flashing from Arduino IDE on Windows avoids all of this.
 
 ### Five rules for the whole job
 
@@ -457,7 +489,7 @@ Flash the firmware (§0). Switch the servo supply on first, then plug in USB.
 
 ## 9. Final check
 
-Watch the log on the ESP32's UART socket. The full bring-up is in `setup.md`
+Watch the log on the socket you flashed through (§0). The full bring-up is in `setup.md`
 §10; in short:
 
 - [ ] At boot: `self test PASSED`.
