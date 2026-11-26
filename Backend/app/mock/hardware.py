@@ -7,6 +7,7 @@ import httpx
 
 from app import bus, db, settings
 from app.auth import ApiError
+from app.bridge import _spawn   # keeps a reference, so the loop cannot drop a running playback
 
 SCENARIO = "drop_ok"
 DOORS = ("c1_out", "c1_in", "c2_out", "c2_in")
@@ -64,7 +65,7 @@ async def _play(door, request_id):
 
 async def on_cmd(_topic, m):
     if m.get("cmd") == "unlock":
-        asyncio.create_task(_play(m["door"], m["request_id"]))
+        _spawn(_play(m["door"], m["request_id"]))
     elif m.get("cmd") == "lock":
         await _ack(m["door"], "locked", m["request_id"])
 
@@ -89,9 +90,9 @@ async def _progress(m, state, stored=None, reason=None):
 
 async def on_enroll_cmd(_topic, m):
     if m.get("cmd") == "fetch":
-        asyncio.create_task(_enroll_fetch(m))   # don't block the bus while the HTTP call runs
+        _spawn(_enroll_fetch(m))   # don't block the bus while the HTTP call runs
     elif m.get("cmd") == "capture":
-        asyncio.create_task(_enroll_capture(m))
+        _spawn(_enroll_capture(m))
 
 
 async def _enroll_capture(m):

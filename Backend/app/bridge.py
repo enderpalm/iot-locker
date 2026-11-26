@@ -89,6 +89,16 @@ class State:
 
 
 S = State()
+_tasks: set[asyncio.Task] = set()   # the loop keeps only weak references: hold background tasks until done
+
+
+def _spawn(coro) -> asyncio.Task:
+    t = asyncio.create_task(coro)
+    _tasks.add(t)
+    t.add_done_callback(_tasks.discard)
+    return t
+
+
 NO_WEIGHT_AFTER_S = 10   # door closed this long without a settled parcel = no_weight alert
 ACK_TIMEOUT_S = 5
 
@@ -148,7 +158,7 @@ async def _unlock(job: Job) -> bool:
         if S.jobs.get(job.compartment) is job and not job.unlocked:
             S.jobs.pop(job.compartment)
             await _flow(job, "error", reason="node_unavailable")
-    asyncio.create_task(ack_watchdog())
+    _spawn(ack_watchdog())
     return True
 
 
@@ -544,7 +554,7 @@ async def attach():
                         ("locker/gateway/face", on_face), ("locker/gateway/enroll/progress", on_enroll_progress),
                         ("locker/alert/+", on_alert)):
         await bus.subscribe(pattern, fn)
-    asyncio.create_task(heartbeat())
+    _spawn(heartbeat())
     await publish_waiting()
 
 
