@@ -71,28 +71,23 @@ boot (`selfTest()`) and prints the result to the debug log.
 ## Status
 
 Verified: the codec, on the board, against the `../protocol.md` §3.2 vectors;
-and every protocol constant against `Gateway/node.py`. Slot 0's load cell is
-calibrated (a 5 kg cell, 938.029 counts/g).
-
-**Not yet verified: no byte has ever crossed between this firmware and a Pi.**
-The reliability layer — ack, retry, duplicate `seq`, `SYNC` — has never run
-against a real peer. The Pi side has only talked to its own virtual ESP32
-(`Gateway/tests/test_uart_and_features.py::test_virtual_esp32_uart_pty_end_to_end`),
-which is the sequence this firmware has to reproduce.
+every protocol constant against `Gateway/node.py`; and the live UART link
+(`HELLO`, `STATE`, `DOOR`, `RESULT`, `CMD`, `TARE`, `SERVO 0x85` + NVS
+persistence) against the Raspberry Pi 5 over `/dev/ttyAMA4` (`fw=0.1.0`,
+`proto_ok=True`, `bad_frames=0`). Slot 0's load cell is calibrated (a 5 kg cell,
+938.029 counts/g).
 
 ## To be done
 
-- [ ] Fill in the four `unlockedDeg`/`lockedDeg` pairs in `DOOR[]` from
-      `tools/servo_test` (`p` prints the table). All four are placeholders.
+- [x] Move servo angle tuning (`unlockedDeg`/`lockedDeg`) into NVS with a live
+      UART command (`SERVO 0x85`, tuned interactively from the Pi TUI and loaded
+      on boot via `loadServoAngles()`).
+- [ ] Save calibrated `unlockedDeg`/`lockedDeg` for all 4 doors via the Pi TUI
+      (or update the compiled defaults in `DOOR[]`).
 - [ ] Confirm `reedActiveLow` per door with `tools/reed_test` (`c`). Only
-      door 0 has been checked.
+      compartment 1 has been wired/checked.
 - [ ] Calibrate slot 1's load cell with `tools/sensor_test` and fill `SLOT[1]`.
       Until then it reports its fault bit and the Pi leaves it out of `weight_g`.
-- [ ] Run the hardware-layer bring-up in [`setup.md`](setup.md) §10.2.
-- [ ] Run the protocol-layer test against the Pi, [`setup.md`](setup.md) §10.3,
-      and bump `FW_*` off `0.1.0` once it passes.
-- [ ] Move the tuning values (pins, angles, calibration) out of the sketch
-      constants, per the root `CLAUDE.md`. An ESP32 has no env file; NVS plus a
-      serial command is the likely answer. Not started.
+- [ ] Bump `FW_*` off `0.1.0` once compartment 2 hardware is wired and verified.
 - [ ] Decide whether a latch needs a limit switch. Without one the servo fault
       bit and `RESULT` code 3 can never be set.
