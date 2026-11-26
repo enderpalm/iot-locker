@@ -1050,8 +1050,11 @@ sequenceDiagram
 - **Web Admin calibration controls:** `locker/node/cmd` supports `tare` and `imu_calibrate` on the Pi; Backend/Frontend Admin UI buttons are not wired yet.
 - **`face_enrolled` after a model change:** the backend's flag stays true when the Pi drops embeddings after a model change. For now, an admin clears it by hand.
 - LED color (§3.4).
+- **The ESP32's USB socket is not the link (§3.1):** §3.1 says the link can be "the USB cable (`/dev/ttyUSB0` or `/dev/ttyACM0`)", but the node firmware speaks the protocol only on UART1 over GPIO 1 (TX) / GPIO 2 (RX) (`Node/node_firmware/node_firmware.ino`, `Link.begin`). Both of the board's USB sockets carry flashing and the debug log, so a Pi pointed at them gets log text, not frames. Use the GPIO wires, `NODE_SERIAL_PORT=/dev/ttyAMA0` on the Pi 5 (`Node/wiring.md` §7). A USB link would need a separate USB-UART adapter on GPIO 1/2. Still to fix: §3.1 here, the root `README.md` Status line, `Gateway/README.md` (`NODE_SERIAL_PORT` row and the `locker/node/*` test step) and `Gateway/.env.example`.
 
 ## Changelog
+
+- 2026-11-26: Open point added: the ESP32's USB socket can't carry the serial link; it must be the GPIO 1/2 wires.
 
 - 2026-11-23 (gateway-v0.5.13): Local 2-scale MiniFAS ensemble on Pi (`best_model.onnx` 1.5× + `minifasnet_v2.onnx` 2.7×) + IMX708 `LensPosition` close-up spoof guard (`MAX_LENS_DIOPTERS=4.0`), standalone containerized `Liveness/` cloud service (`wide_2.7x+tight_98` + optional Ollama VLM), compact 64-bit hex MAX7219 animations (`matrix_frames.json`) with slot unlock/lock transitions & live 10 s (`PAUSE_S=10`) disappearing-lock countdown, optional PIR+lux dark fill-light relay (`LIGHT_LED_PIN`), accel-only MPU6050 wake/auto-recovery with baseline-relative shake & independent tilt/shake tamper edges, and dev-only shared-camera MJPEG debug stream (`DEV_CAM_PORT` in `dev.py`).
 - 2026-11-23: Passive multi-frame local liveness consensus (`LIVE_FRAMES=3`, optional `liveness.frame_scores`), wider 2.5× reflect-padded crop (`256×256`) for cloud liveness (§2.5.2, optional `reason` field), YuNet score threshold `0.65`, `SHARP_MIN=25` / `BRIGHT_MIN=30`, and Pi gateway split cleanly into `gateway.py` (all MQTT), `inference.py`, `node.py`, `hardware.py`, and `dev.py`.
