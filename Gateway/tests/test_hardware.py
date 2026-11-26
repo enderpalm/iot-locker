@@ -2,7 +2,7 @@ import math
 
 from hardware import (
     MOTION_ALERT_COOLDOWN_S, MOTION_CONFIRM_S, MOTION_WINDOW_S, TICK_S,
-    camera_should_wake, fill_light_should_be_on, focus_too_close, motion_alert_due,
+    camera_should_wake, fill_light_should_be_on, focus_too_close, motion_alert_due, pir_update,
 )
 
 
@@ -65,5 +65,24 @@ def test_focus_too_close_blocks_closeup_phone_replay():
     assert not focus_too_close(4.0, max_diopters=4.0)       # boundary 25 cm
     assert focus_too_close(6.5, max_diopters=4.0)           # phone crammed at ~15 cm
     assert not focus_too_close(8.0, max_diopters=0.0)       # disabled when 0
+
+
+def test_pir_confirm_filters_short_walkby_and_holds_once_present():
+    present, high_s, last_seen = False, 0.0, -math.inf
+    # 2.0 s walk-by blip < 2.5 s confirm_s -> stays False, resets on LOW
+    for i in range(10):
+        present, high_s, last_seen = pir_update(True, 0.2, present, high_s, last_seen, 10.0 + i * 0.2, confirm_s=2.5, hold_s=5.0)
+        assert not present
+    present, high_s, last_seen = pir_update(False, 0.2, present, high_s, last_seen, 12.0, confirm_s=2.5, hold_s=5.0)
+    assert not present and high_s == 0.0
+    # Sustained 2.6 s stop -> flips True and holds for 5 s after going LOW
+    for i in range(13):
+        present, high_s, last_seen = pir_update(True, 0.2, present, high_s, last_seen, 20.0 + i * 0.2, confirm_s=2.5, hold_s=5.0)
+    assert present
+    present, high_s, last_seen = pir_update(False, 0.2, present, high_s, last_seen, 26.0, confirm_s=2.5, hold_s=5.0)
+    assert present
+    present, high_s, last_seen = pir_update(False, 0.2, present, high_s, last_seen, 27.5, confirm_s=2.5, hold_s=5.0)
+    assert not present
+
 
 

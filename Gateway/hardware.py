@@ -4,7 +4,7 @@ import base64, io, json, logging, math, os, struct, threading, time
 from pathlib import Path
 
 e = os.environ.get
-PIR_PIN, PIR_HOLD_S = e("PIR_PIN", ""), float(e("PIR_HOLD_S", "5"))
+PIR_PIN, PIR_HOLD_S, PIR_CONFIRM_S = e("PIR_PIN", ""), float(e("PIR_HOLD_S", "5")), float(e("PIR_CONFIRM_S", "0"))
 LIGHT_I2C_ADDR, LIGHT_EVERY_S, LUX_DARK = e("LIGHT_I2C_ADDR", ""), float(e("LIGHT_EVERY_S", "5")), float(e("LUX_DARK", "50"))
 LIGHT_LED_PIN, LIGHT_LED_ACTIVE_HIGH = e("LIGHT_LED_PIN", ""), e("LIGHT_LED_ACTIVE_HIGH", "0") == "1"
 IMU_I2C_ADDR, IMU_BASELINE_FILE = e("IMU_I2C_ADDR", ""), Path(e("IMU_BASELINE_FILE", "imu_baseline.json"))
@@ -54,6 +54,18 @@ def unpack_rows(frame: int | str, rotate: int = MATRIX_ROTATE, flip: bool = MATR
 
 
 # ---- pure decisions (tested in tests/test_hardware.py) ----------------------
+def pir_update(active_now: bool, dt: float, was_present: bool, high_s: float, last_seen: float, now: float,
+               confirm_s: float = PIR_CONFIRM_S, hold_s: float = PIR_HOLD_S) -> tuple[bool, float, float]:
+    """Require PIR to stay high for confirm_s before flipping present True (filters walk-by blips on fixed PIRs)."""
+    if active_now:
+        high_s += dt
+        if was_present or round(high_s, 3) >= confirm_s:
+            last_seen = now
+    else:
+        high_s = 0.0
+    return (now - last_seen) < hold_s, high_s, last_seen
+
+
 def camera_should_wake(present: bool, waiting: set[int], paused: bool, session_done: bool,
                        capturing: bool = False) -> bool:
     return True if capturing else (present and bool(waiting) and not paused and not session_done)

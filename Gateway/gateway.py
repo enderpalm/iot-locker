@@ -462,7 +462,7 @@ async def sense_loop(gw: Gateway):
         gw.matrix = hardware.open_matrix()
     if not hardware.CAMERA:
         log.info("CAMERA empty: no camera, face pickup off")
-    present, last_seen, session_done = False, -math.inf, False
+    present, high_s, last_seen, session_done = False, 0.0, -math.inf, False
     lux, next_light, light_retry_at, cam, cam_retry_at = None, 0.0, 0.0, None, 0.0
     active, prev, alerted, last_alert = deque(), time.monotonic(), False, -math.inf
     try:
@@ -470,13 +470,14 @@ async def sense_loop(gw: Gateway):
             try:
                 now = time.monotonic()
                 dt, prev = min(now - prev, 1.0), now
-                if pir and pir.is_active:
-                    last_seen = now
+                pir_hi = bool(pir and pir.is_active)
+                if pir_hi:
                     active.append((now, dt))
                 while active and active[0][0] <= now - hardware.MOTION_WINDOW_S:
                     active.popleft()
-                if (now - last_seen < hardware.PIR_HOLD_S) != present:
-                    present = not present
+                new_present, high_s, last_seen = hardware.pir_update(pir_hi, dt, present, high_s, last_seen, now)
+                if new_present != present:
+                    present = new_present
                     gw.present = present
                     session_done, alerted = session_done and present, alerted and present
                     await safe_pub(gw, f"{T}/presence", {"present": present}, qos=0)
