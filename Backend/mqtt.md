@@ -160,7 +160,7 @@ These never leave the VM. Watch them with `watch_all 'locker/event/#'` and `watc
 | Topic | Direction | What it carries |
 |---|---|---|
 | `locker/web/request` | API → bridge | What a page asked for: `drop.start`, `drop.abort`, `pickup.unlock`, `admin.takeout`, `admin.unlock` (Maintenance: any door, state untouched), `admin.free` (Maintenance: mark a compartment free, clears `fault`), `enroll.start`, `face.delete`, `alert.bad_codes` |
-| `locker/event/flow` | bridge → API | Each step of a drop-off, pickup, takeout or maintenance job (`compartment_assigned`, `door_closed`, `stored`, `unlocked`, `collected`, `done`, `freed`, `timeout`, `full`, `error` + `reason`). The API forwards them to the courier and pickup pages as live updates, and takeout and `maint` flows to the admin pages. |
+| `locker/event/flow` | bridge → API | Each step of a drop-off, pickup, takeout or maintenance job (`compartment_assigned`, `door_closed`, `stored`, `unlocked`, `collected`, `done`, `freed`, `timeout`, `full`, `error` + `reason`). A drop closed with the scale settled on empty ends in `error` `no_parcel` and frees the compartment; one whose scale never settles ends in `no_weight` and `fault`. The API forwards them to the courier and pickup pages as live updates, and takeout and `maint` flows to the admin pages. |
 | `locker/event/compartment` | bridge → API | A compartment's new state: `free`, `unlocked_outside`, `stored`, `open_inside`, `fault` |
 | `locker/event/order` | bridge → API | An order's new status: `stored`, `collected`, `removed_by_admin`, ... |
 | `locker/event/enroll` | bridge → API | The Pi's enrollment answer, passed on |

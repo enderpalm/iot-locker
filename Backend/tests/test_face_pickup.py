@@ -183,6 +183,24 @@ def test_admin_free_removes_a_stored_parcel(rig, monkeypatch):
     assert rig.topics("locker/event/flow")[0]["result"] == "freed"
 
 
+def _closed_and_locked(c: int, door: str, kind: str, grams: float, **kw) -> Job:
+    """A job whose door was opened, closed 20 s ago and relocked, with the scale steady at `grams`."""
+    job = Job(kind, kw.pop("order_id", 0), c, door, "r1", unlocked=True, opened=True, closed_at=-20, **kw)
+    bridge.S.jobs[c], bridge.S.locks[door] = job, "locked"
+    bridge.S.samples[c].extend((t, grams) for t in range(4))
+    return job
+
+
+def test_drop_closed_with_nothing_inside_frees_the_compartment(rig):
+    rig.by["FROM compartments"] = {"state": "unlocked_outside", "order_id": 5, "empty_weight_g": 0.0}
+    rig.val = 0.0
+    job = _closed_and_locked(1, "c1_out", "drop", 0.0, order_id=5, session_id="s1")
+    asyncio.run(bridge._check_done(job, 3))
+    assert rig.topics("locker/event/compartment") == [{"compartment": 1, "state": "free", "order_id": None}]
+    assert not rig.topics("locker/alert/no_weight") and not bridge.S.jobs
+    assert [f["reason"] for f in rig.topics("locker/event/flow")] == ["no_parcel"]
+
+
 def test_drop_start_refused_by_interlock_aborts_session(rig, monkeypatch):
     rig.row = {"id": 5, "user_id": 7}
 

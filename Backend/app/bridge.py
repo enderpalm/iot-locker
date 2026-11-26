@@ -331,13 +331,22 @@ async def _check_done(job: Job, now: float):
     w = settled_weight(S.samples[job.compartment], now)
     present = w is not None and w >= empty + settings.PRESENT_G
     gone = w is not None and abs(w - empty) < settings.PRESENT_G
+    waited = now - job.closed_at > NO_WEIGHT_AFTER_S
 
     if job.kind == "drop":
         if present:
             S.jobs.pop(job.compartment)
             await _stored(job, w)
-        elif now - job.closed_at > NO_WEIGHT_AFTER_S:
-            # Held as unconfirmed: not given to another courier until an admin looks.
+        elif waited and gone:
+            # The scale settled on empty: the courier closed the door without a parcel.
+            # Free again, and the order keeps its code so the courier can try again.
+            S.jobs.pop(job.compartment)
+            await _set_comp(job.compartment, "free", None)
+            await db.execute("UPDATE drop_sessions SET status = 'timeout' WHERE id = $1", job.session_id)
+            await _log("drop.empty", job.order_id, job.compartment)
+            await _flow(job, "error", reason="no_parcel")
+        elif waited:
+            # The scale never settled: held as unconfirmed, not given to another courier until an admin looks.
             S.jobs.pop(job.compartment)
             await _set_comp(job.compartment, "fault", job.order_id)
             await bus.publish("locker/alert/no_weight", {"type": "no_weight", "door": job.door,
