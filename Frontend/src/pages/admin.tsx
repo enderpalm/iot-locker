@@ -469,6 +469,11 @@ const MAINT_FAIL: Record<string, string> = {
   interlock: "Refused: this compartment's other door is open or unlocked. Close it and try again.",
   busy: 'That compartment is in use right now. Try again in a moment.', node_unavailable: 'The locker is not answering.',
 }
+const MAINT_ORDER: Record<string, string> = {
+  removed: ' The parcel is at the front desk now, and its owner was told.',
+  stored: ' The parcel was inside: it is stored now, and its owner got the pickup link.',
+  not_delivered: ' It was empty: the order stays open for the courier, and its owner was told.',
+}
 const doorName = (id?: string | null) => DOORS.find(d => d[0] === id)?.[1] ?? id ?? 'Door'
 export function AdminMaintenance() {
   const { data, err } = useLive<{ compartments: Comp[]; log: MaintLog[] }>('/admin/maintenance', ['compartment', 'maint', 'wiped'])
@@ -480,17 +485,17 @@ export function AdminMaintenance() {
       const said: Record<string, string> = { unlocked: `${door} is unlocked. It locks again when you close it.`, done: `${door} is closed and locked again.`,
         timeout: `${door} locked again without being opened.`, freed: `Compartment ${d.compartment} is marked free.` }
       if (d.result === 'error') toast(MAINT_FAIL[d.reason] ?? 'The locker could not do that. Try again.', true)
-      else toast(said[d.result] ?? d.result)
+      else toast((said[d.result] ?? d.result) + (MAINT_ORDER[d.order] ?? ''))
     },
   }), [])
   if (!data) return <Loading err={err} />
-  async function send(key: string, path: string) {
+  async function send(key: string, path: string, body?: unknown) {
     setBusy(key)
-    try { await api(path, { method: 'POST' }); return true } catch (e) { fail(e); return false } finally { setBusy('') }
+    try { await api(path, { method: 'POST', body }); return true } catch (e) { fail(e); return false } finally { setBusy('') }
   }
   return <>
     <div><h1 style={{ fontSize: '2.4rem', margin: 0 }}>Maintenance</h1>
-      <p className="muted" style={{ margin: '6px 0 0' }}>Every unlock still waits for the compartment's other door to be closed and locked. A door locks again when it closes. Every action is logged.</p></div>
+      <p className="muted" style={{ margin: '6px 0 0' }}>Every unlock still waits for the compartment's other door to be closed and locked. A door locks again when it closes, and the scale then settles the order inside: a parcel taken out goes to the front desk, and a Fault's parcel found inside is stored. Every action is logged and the owner is told.</p></div>
     <div className="grid grid-2">
       {data.compartments.map(c => { const v = compartmentView(c.state); return (
         <article key={c.compartment} className="card stack">
@@ -512,11 +517,13 @@ export function AdminMaintenance() {
       ))}</ul>}
     </section>
     <Dialog open={!!free} onClose={() => setFree(null)} label="Mark compartment as free"
-      actions={<><Button variant="secondary" onClick={() => setFree(null)}>Cancel</Button><Button variant="danger" loading={busy === 'free'} onClick={async () => { if (await send('free', `/admin/compartments/${free!.compartment}/free`)) setFree(null) }}>Mark as free</Button></>}>
+      actions={<><Button variant="secondary" onClick={() => setFree(null)}>Cancel</Button>
+        {(free?.state === 'fault' && free.order_id ? [[false, 'It was empty'], [true, 'Parcel was inside']] as const : [[false, 'Mark as free']] as const).map(([parcel, l]) => (
+          <Button key={l} variant="danger" loading={busy === `free-${parcel}`} onClick={async () => { if (await send(`free-${parcel}`, `/admin/compartments/${free!.compartment}/free`, { parcel })) setFree(null) }}>{l}</Button>))}</>}>
       <h2 style={{ fontSize: '1.5rem' }}>Mark compartment {free?.compartment} as free?</h2>
       <p className="muted" style={{ margin: 0 }}>Do this only once the compartment is really empty: the next courier can be sent to it.{' '}
         {free?.state === 'stored' ? `Order #${free.order_id} is marked as taken out by an admin, and its owner is told to ask the front desk.`
-          : free?.order_id ? `Order #${free.order_id} was never confirmed as stored, so it stays open and the courier can drop it off again with the same code while it is valid.` : ''}</p>
+          : free?.state === 'fault' && free.order_id ? `Order #${free.order_id}'s drop-off was never confirmed. Did you find its parcel inside? If so, it goes to the front desk. If it was empty, the order stays open and the courier can try again with the same code. Its owner is told either way.` : ''}</p>
     </Dialog>
   </>
 }
