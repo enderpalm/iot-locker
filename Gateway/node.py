@@ -64,7 +64,7 @@ def decode_frame(wire: bytes) -> tuple[int, int, bytes]:
 
 def parse_state(payload: bytes) -> tuple[dict[str, int], dict[str, bool], dict[str, str], int]:
     w1, w2, closed, locked, faults = struct.unpack("<hhBBB", payload)
-    weight_g = {k: int(w) for k, w, bit in (("1", w1, 1), ("2", w2, 2)) if not (faults & bit)}
+    weight_g = {k: max(0, int(w)) for k, w, bit in (("1", w1, 1), ("2", w2, 2)) if not (faults & bit)}
     doors = {d: bool((closed >> i) & 1) for i, d in enumerate(DOORS)}
     locks = {d: ("locked" if ((locked >> i) & 1) else "unlocked") for i, d in enumerate(DOORS)}
     return weight_g, doors, locks, faults

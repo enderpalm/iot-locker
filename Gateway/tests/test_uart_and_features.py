@@ -27,12 +27,14 @@ def test_frame_examples_match_protocol_spec():
 
 
 def test_parse_state_omits_faulted_load_cell_instead_of_null():
-    # Fault bit 0 set -> slot 1 omitted, slot 2 present
+    # Fault bit 0 set -> slot 1 omitted, slot 2 present; negative drift clamped to 0
     w, doors, locks, faults = node.parse_state(struct.pack("<hhBBB", 850, 120, 0b1101, 0b1110, 0x01))
     assert w == {"2": 120} and "1" not in w
     assert doors == {"c1_out": True, "c1_in": False, "c2_out": True, "c2_in": True}
     assert locks == {"c1_out": "unlocked", "c1_in": "locked", "c2_out": "locked", "c2_in": "locked"}
     assert faults == 1
+    w_neg, *_ = node.parse_state(struct.pack("<hhBBB", -15, 0, 0x0F, 0x0F, 0x00))
+    assert w_neg == {"1": 0, "2": 0}
 
 
 class LoopbackSerial:
