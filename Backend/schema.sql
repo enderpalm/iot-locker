@@ -224,7 +224,6 @@ CREATE TABLE telemetry_env (
     ts        timestamptz NOT NULL,
     lux       real,
     present   boolean,
-    led_on    boolean,
     tilt_deg  real,
     shake     boolean
 );

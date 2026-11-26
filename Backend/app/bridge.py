@@ -510,9 +510,7 @@ async def on_env(topic, m):
     if topic.endswith("presence"):
         await db.execute("INSERT INTO telemetry_env (ts, present) VALUES (now(), $1)", m.get("present"))
     else:
-        # ponytail: the Pi has no LED any more, so led_on is NULL from now on; drop the column if nothing reads it
-        await db.execute("INSERT INTO telemetry_env (ts, lux, led_on) VALUES (now(), $1, $2)",
-                         m.get("lux"), m.get("led_on"))
+        await db.execute("INSERT INTO telemetry_env (ts, lux) VALUES (now(), $1)", m.get("lux"))
 
 
 async def on_face(_topic, m):
