@@ -75,7 +75,7 @@ export function DropProgress() {
       stored: () => { setStep(3); close() },
       full: () => { close(); nav('/state/locker-full', { replace: true }) },
       timeout: () => { close(); nav('/state/drop-failed', { replace: true }) },
-      error: () => { close(); nav('/state/drop-failed', { replace: true }) },
+      error: d => { close(); nav(d.reason === 'no_parcel' ? '/state/drop-empty' : '/state/drop-failed', { replace: true }) },
     })
     return close
   }, [id, nav])

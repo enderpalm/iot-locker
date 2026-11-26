@@ -75,6 +75,7 @@ export function Login() {
 const STATES: Record<string, { pose: Pose; title: string; body: string; cta?: [string, string] }> = {
   'locked-out': { pose: 'bouncer', title: 'Too many tries', body: 'The vault is taking a breather for 15 minutes. Check the code in your delivery app, then try again.', cta: ['/drop', 'Back to the code page'] },
   'drop-failed': { pose: 'shrug', title: 'No door opened', body: 'The locker did not respond in time, or the door was not opened. Please type the code again.', cta: ['/drop', 'Try again'] },
+  'drop-empty': { pose: 'shrug', title: 'No parcel inside', body: 'The door closed, but the scale felt nothing, so the compartment is free again. Type the code again and put the parcel in before closing.', cta: ['/drop', 'Try again'] },
   'link-expired': { pose: 'shrug', title: 'This link has expired', body: 'Links work once and only for a while. Ask your admin for a new one.', cta: ['/', 'Back home'] },
   'locker-full': { pose: 'hiding', title: 'The locker is full', body: 'Both compartments hold parcels right now. Please leave the parcel at reception or try again later.' },
   'invite-invalid': { pose: 'think', title: 'This invite does not work', body: 'It may be used, expired or revoked. Ask your admin for a new link.' },
