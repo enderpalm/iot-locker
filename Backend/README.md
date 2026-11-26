@@ -170,7 +170,7 @@ Grafana refuses to start without `GRAFANA_ADMIN_PASSWORD`. If it was ever starte
 - [x] Cloud VM: AWS Lightsail with Caddy's HTTPS and real Discord sign-in ([setup.md](setup.md)).
 - [x] Broker certificate renewal: `mosquitto/sync-cert.sh` from a daily cron job copies Caddy's renewed certificate and restarts the broker ([setup.md](setup.md), section 6).
 - [ ] Real testing: the VM runs real mode (an old mock-mode VM switches with [setup.md](setup.md) section 10). Connect the Pi gateway and tune `PRESENT_G`/`STABLE_TOL_G` on the real scales.
-- [ ] `tests/smoke_mock.py` has no Maintenance or acknowledge-all checks; they're covered by `tests/test_face_pickup.py`.
+- [ ] `tests/smoke_mock.py` now covers the empty drop-off, a maintenance unlock that resolves a stored order, Mark as free and acknowledge all, but hasn't been run since (needs Docker). A fault can't be made in mock mode (the fake scale always settles), so the fault paths are covered by `tests/test_face_pickup.py` only.
 
 Tip: some Windows machines reserve ports 8000 and 8883, so run the API on 9000 locally. A Linux host doesn't have this problem.
 

@@ -34,6 +34,14 @@ def events(path, end):
     return seen
 
 
+def wait_for(ok, what, seconds=30):
+    for _ in range(seconds * 4):
+        if ok():
+            return
+        time.sleep(0.25)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
 def drop(code):
     r = c.post("/drop/lookup", json={"code": code, "session_key": secrets.token_hex(8)})
     assert r.status_code == 200, r.text
@@ -108,7 +116,7 @@ assert c.get("/admin/overview", headers=alice).status_code == 403
 ov = c.get("/admin/overview", headers=admin).json()
 assert ov["counts"]["overdue"] == 1 and len(ov["compartments"]) == 2, ov
 assert [o["id"] for o in c.get("/admin/overdue", headers=admin).json()["items"]] == [7]
-for rng in ("6h", "24h", "7d", "30d"):
+for rng in ("1h", "6h", "24h", "7d", "30d"):
     d = c.get(f"/admin/dashboard?range={rng}", headers=admin).json()
     assert len(d["compartments"]) == 2 and "weight" in d and "pickup_method" in d, d
 assert c.get("/admin/dashboard?range=1y", headers=admin).json()["error"]["code"] == "bad_range"
@@ -139,6 +147,11 @@ assert o4.status_code == 201, o4.text
 opened = c.get("/admin/alerts?open=true", headers=admin).json()["items"]
 assert c.post(f"/admin/alerts/{opened[0]['id']}/ack", headers=admin).json()["acked_by"] == 2
 assert len(c.get("/admin/alerts?open=true", headers=admin).json()["items"]) == len(opened) - 1
+c.post("/mock/scenario", json={"name": "forced_door"}).raise_for_status()   # at least one more open alert
+wait_for(lambda: any(a["type"] == "forced_door" and not a["acked_at"]
+                     for a in c.get("/admin/alerts?open=true", headers=admin).json()["items"]), "forced_door alert")
+assert c.post("/admin/alerts/ack-all", headers=admin).json()["acked"] >= 1
+assert c.get("/admin/alerts?open=true", headers=admin).json()["items"] == []
 
 # invites: the link works until revoked
 inv = c.post("/admin/invites", headers=admin).json()
@@ -201,6 +214,32 @@ for _ in range(120):   # 30 s
 else:
     raise AssertionError("face pickup did not finish")
 assert c.get(f"/orders/{o5['id']}", headers=alice).json()["collected_method"] == "face"
+
+# empty drop-off: the courier closes the door with nothing inside. The scale settles on empty, so the
+# compartment is free again (not a fault) and the same code works for a second try.
+c.post("/mock/scenario", json={"name": "drop_no_weight"}).raise_for_status()
+o6 = c.post("/orders", json={"delivery_app": "Grab"}, headers=alice).json()
+seen = drop(o6["code"])
+print("empty drop:", [e for e, _ in seen])
+assert seen[-1][0] == "error" and seen[-1][1]["reason"] == "no_parcel", seen
+assert [x["state"] for x in c.get("/admin/overview", headers=admin).json()["compartments"]] == ["free", "free"]
+c.post("/mock/scenario", json={"name": "drop_ok"}).raise_for_status()
+assert drop(o6["code"])[-1][0] == "stored"
+
+# maintenance: unlock the stored parcel's inside door. The mock takes the parcel out, so once the door is
+# closed and the scale reads empty, the order goes to the front desk and its owner is told.
+m = c.get("/admin/maintenance", headers=admin).json()
+door = f"c{next(x for x in m['compartments'] if x['order_id'] == o6['id'])['compartment']}_in"
+assert c.post(f"/admin/doors/{door}/unlock", headers=alice).status_code == 403
+assert c.post(f"/admin/doors/{door}/unlock", headers=admin).status_code == 202
+wait_for(lambda: c.get(f"/orders/{o6['id']}", headers=alice).json()["status"] == "removed_by_admin", "maintenance")
+assert any(n["type"] == "takeout" and n["order_id"] == o6["id"]
+           for n in c.get("/notifications", headers=alice).json()["items"])
+m = c.get("/admin/maintenance", headers=admin).json()
+assert m["log"][0]["type"] == "admin.unlock" and m["log"][0]["detail"]["door"] == door, m["log"][:1]
+assert {d["door"]: d["locked"] for d in m["doors"]}[door] is True, m["doors"]   # relocked
+assert c.post("/admin/compartments/2/free", json={"parcel": False}, headers=admin).status_code == 202
+assert c.post("/admin/compartments/3/free", headers=admin).status_code == 422
 
 # courier lockout: last, because it locks this IP
 codes = [f"{i:03d}" for i in range(1000) if f"{i:03d}" not in (o3["code"], o4.json()["code"], o5["code"])][:3]
