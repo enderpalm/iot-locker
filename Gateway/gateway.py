@@ -58,6 +58,7 @@ class Gateway:
         self.deleted_at: dict[int, float] = {}
         self.attempt_no, self.paused_until = 0, 0.0
         self.present, self.lux, self.lux_dark, self.fill_on = False, None, hardware.LUX_DARK, False
+        self.dist_mm: int | None = None
         self.capturing, self.camera_ok, self.cam_keep_open = False, False, False
         self.last_ai: dict = {"status": "idle", "latency_ms": 0}
 
@@ -243,6 +244,10 @@ class Gateway:
             d = hardware.LAST_LENS_DIOPTERS
             log.info("face rejected: move back (focus=%.2fD ~%.0fcm > %.1fD)", d, 100.0 / max(d, 0.01), hardware.MAX_LENS_DIOPTERS)
             self.last_ai = {"status": f"rejected (move back: {d:.1f}D)", "latency_ms": int((time.monotonic() - t0) * 1000)}
+            return
+        if hardware.tof_too_close(self.dist_mm):
+            log.info("face rejected: move back (tof=%dmm < %dmm)", self.dist_mm, hardware.TOF_MIN_MM)
+            self.last_ai = {"status": f"rejected (move back: {self.dist_mm}mm)", "latency_ms": int((time.monotonic() - t0) * 1000)}
             return
         self.attempt_no += 1
         attempt_id = str(uuid.uuid4())
@@ -454,8 +459,8 @@ class Node:
 
 
 async def sense_loop(gw: Gateway):
-    """Poll RPi PIR + BH1750 + MAX7219 + fill-light relay + PiCamera2 and publish presence, light, and dark-motion alerts."""
-    pir, light = hardware.open_pir(), hardware.open_light()
+    """Poll RPi PIR/ToF + BH1750 + MAX7219 + fill-light relay + PiCamera2 and publish presence, light, and alerts."""
+    pir, tof, light = hardware.open_pir(), hardware.open_tof(), hardware.open_light()
     if gw.fill_led is None:
         gw.fill_led = hardware.open_fill_led()
     if gw.matrix is None:
@@ -463,7 +468,7 @@ async def sense_loop(gw: Gateway):
     if not hardware.CAMERA:
         log.info("CAMERA empty: no camera, face pickup off")
     present, high_s, last_seen, session_done = False, 0.0, -math.inf, False
-    lux, next_light, light_retry_at, cam, cam_retry_at = None, 0.0, 0.0, None, 0.0
+    lux, next_light, light_retry_at, tof_retry_at, prev_dist, cam, cam_retry_at = None, 0.0, 0.0, 0.0, None, None, 0.0
     active, prev, alerted, last_alert = deque(), time.monotonic(), False, -math.inf
     try:
         while True:
@@ -471,11 +476,23 @@ async def sense_loop(gw: Gateway):
                 now = time.monotonic()
                 dt, prev = min(now - prev, 1.0), now
                 pir_hi = bool(pir and pir.is_active)
-                if pir_hi:
+                tof_hi, tof_moving = False, False
+                if tof and now >= tof_retry_at:
+                    try:
+                        d = await asyncio.to_thread(tof)
+                        gw.dist_mm = d
+                        if d is not None:
+                            tof_hi = d <= hardware.TOF_PRESENT_MM
+                            tof_moving = tof_hi and (prev_dist is None or abs(d - prev_dist) > 30)
+                            prev_dist = d
+                    except OSError:
+                        log.warning("VL53L0X read failed; retrying in 2 s")
+                        tof_retry_at, gw.dist_mm = now + 2.0, None
+                if pir_hi or tof_moving:
                     active.append((now, dt))
                 while active and active[0][0] <= now - hardware.MOTION_WINDOW_S:
                     active.popleft()
-                new_present, high_s, last_seen = hardware.pir_update(pir_hi, dt, present, high_s, last_seen, now)
+                new_present, high_s, last_seen = hardware.pir_update(pir_hi or tof_hi, dt, present, high_s, last_seen, now)
                 if new_present != present:
                     present = new_present
                     gw.present = present

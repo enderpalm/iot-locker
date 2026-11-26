@@ -545,6 +545,40 @@ def test_bh1750_auto_rewakes_after_zero_powerdown_and_i2c_glitch(monkeypatch):
     assert read() == 50.0 and len(wakes) == 3
 
 
+def test_vl53l0x_filters_invalid_status_and_blocks_closeup_spoof(monkeypatch):
+    """open_tof() returns mm only on status==11 (valid), ignores status 8 (20mm) & 9 (8190mm), and re-wakes on reset."""
+    import struct, sys, types
+    wakes = []
+
+    def frame(status: int, mm: int) -> list[int]:
+        return list(bytes([status << 3]) + b"\x00" * 9 + struct.pack(">H", mm))
+
+    frames = iter([frame(8, 20), frame(9, 8190), frame(11, 520), frame(0, 0), frame(11, 180)])
+
+    class FakeBus:
+        def __init__(self, _n): pass
+        def write_byte_data(self, addr, reg, val):
+            if reg == 0x00 and val == 0x02:
+                wakes.append(addr)
+        def read_byte_data(self, addr, reg): return 0x3C
+        def read_i2c_block_data(self, addr, reg, n): return next(frames)
+
+    monkeypatch.setitem(sys.modules, "smbus2", types.SimpleNamespace(SMBus=FakeBus))
+    monkeypatch.setattr(hardware, "TOF_I2C_ADDR", "0x29")
+    monkeypatch.setattr(hardware.time, "sleep", lambda _: None)
+
+    read = hardware.open_tof()
+    assert wakes == [0x29]
+    assert read() is None                           # status 8 (phase fail 20 mm) ignored
+    assert read() is None                           # status 9 (out of range 8190 mm) ignored
+    assert read() == 520                            # status 11 valid -> 520 mm
+    assert not hardware.tof_too_close(520, 250)
+    # status 0 -> auto-rewakes continuous mode and reads 180 mm (< 250 mm close-up spoof!)
+    d = read()
+    assert d == 180 and len(wakes) == 2 and hardware.tof_too_close(d, 250)
+
+
+
 
 
 

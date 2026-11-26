@@ -5,6 +5,7 @@ from pathlib import Path
 
 e = os.environ.get
 PIR_PIN, PIR_HOLD_S, PIR_CONFIRM_S = e("PIR_PIN", ""), float(e("PIR_HOLD_S", "5")), float(e("PIR_CONFIRM_S", "0"))
+TOF_I2C_ADDR, TOF_PRESENT_MM, TOF_MIN_MM = e("TOF_I2C_ADDR", ""), int(e("TOF_PRESENT_MM", "800")), int(e("TOF_MIN_MM", "250"))
 LIGHT_I2C_ADDR, LIGHT_EVERY_S, LUX_DARK = e("LIGHT_I2C_ADDR", ""), float(e("LIGHT_EVERY_S", "5")), float(e("LUX_DARK", "50"))
 LIGHT_LED_PIN, LIGHT_LED_ACTIVE_HIGH = e("LIGHT_LED_PIN", ""), e("LIGHT_LED_ACTIVE_HIGH", "0") == "1"
 IMU_I2C_ADDR, IMU_BASELINE_FILE = e("IMU_I2C_ADDR", ""), Path(e("IMU_BASELINE_FILE", "imu_baseline.json"))
@@ -79,6 +80,11 @@ def fill_light_should_be_on(awake: bool, lux: float | None, was_on: bool) -> boo
 def focus_too_close(diopters: float | None, max_diopters: float = MAX_LENS_DIOPTERS) -> bool:
     """True when IMX708 autofocus reports subject closer than 1/max_diopters m (blocks full-frame phone replay)."""
     return max_diopters > 0 and diopters is not None and diopters > max_diopters
+
+
+def tof_too_close(dist_mm: int | None, min_mm: int = TOF_MIN_MM) -> bool:
+    """True when VL53L0X reports subject closer than min_mm (blocks close-up full-frame phone replay)."""
+    return min_mm > 0 and dist_mm is not None and dist_mm < min_mm
 
 
 def motion_alert_due(active: list[tuple[float, float]], now: float, lux: float | None,
@@ -309,12 +315,54 @@ def open_imu() -> ImuSensor | None:
 
 def open_pir():
     if not PIR_PIN:
-        return log.info("PIR_PIN empty: no presence sensor, camera never wakes")
+        return log.info("PIR_PIN empty: no PIR presence sensor wired")
     try:
         from gpiozero import DigitalInputDevice
         return DigitalInputDevice(int(PIR_PIN))
     except Exception as err:
         return log.warning("PIR_PIN %s busy or unavailable (%s): continuing without PIR", PIR_PIN, err)
+
+
+def open_tof():
+    """VL53L0X I2C ToF distance sensor in continuous mode using pure smbus2 (zero extra deps)."""
+    if not TOF_I2C_ADDR:
+        return log.info("TOF_I2C_ADDR empty: no VL53L0X ToF sensor wired")
+    from smbus2 import SMBus
+    addr, bus, awake = int(TOF_I2C_ADDR, 0), SMBus(1), [False]
+
+    def wake():
+        bus.write_byte_data(addr, 0x88, 0x00)
+        bus.write_byte_data(addr, 0x80, 0x01); bus.write_byte_data(addr, 0xFF, 0x01); bus.write_byte_data(addr, 0x00, 0x00)
+        stop_var = bus.read_byte_data(addr, 0x91)
+        bus.write_byte_data(addr, 0x00, 0x01); bus.write_byte_data(addr, 0xFF, 0x00); bus.write_byte_data(addr, 0x80, 0x00)
+        bus.write_byte_data(addr, 0x80, 0x01); bus.write_byte_data(addr, 0xFF, 0x01); bus.write_byte_data(addr, 0x00, 0x00)
+        bus.write_byte_data(addr, 0x91, stop_var)
+        bus.write_byte_data(addr, 0x00, 0x01); bus.write_byte_data(addr, 0xFF, 0x00); bus.write_byte_data(addr, 0x80, 0x00)
+        bus.write_byte_data(addr, 0x00, 0x02)  # continuous back-to-back ranging
+        time.sleep(0.05)
+        awake[0] = True
+
+    def read() -> int | None:
+        try:
+            if not awake[0]:
+                wake()
+            raw = bytes(bus.read_i2c_block_data(addr, 0x14, 12))
+            if raw[0] == 0:
+                wake()                          # recover if VL53L0X reset to standby
+                raw = bytes(bus.read_i2c_block_data(addr, 0x14, 12))
+            status = (raw[0] & 0x78) >> 3
+            dist_mm = struct.unpack(">H", raw[10:12])[0]
+            # VL53L0X status 11 = RANGE_VALID; ignore status 8 (phase fail = 20 mm) and 9 (out of range = 8190 mm).
+            return dist_mm if (status == 11 and 20 < dist_mm < 8000) else None
+        except OSError:
+            awake[0] = False
+            raise
+
+    try:
+        wake()
+    except OSError as err:
+        log.warning("VL53L0X initial wake failed (%s); will auto-wake on next read", err)
+    return read
 
 
 def open_fill_led():

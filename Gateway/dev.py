@@ -212,6 +212,9 @@ def snapshot(gw: gateway.Gateway) -> dict:
         "mqtt_connected": gw.client is not None,
         "mqtt_host": gateway.MQTT_HOST,
         "pir_pin": hardware.PIR_PIN,
+        "tof_addr": hardware.TOF_I2C_ADDR,
+        "dist_mm": gw.dist_mm,
+        "tof_present_mm": hardware.TOF_PRESENT_MM,
         "present": gw.present,
         "lux": round(gw.lux, 1) if gw.lux is not None else None,
         "lux_dark": gw.lux_dark,
@@ -437,9 +440,10 @@ async def serve_control(gw: gateway.Gateway, sock_path: str | Path, ready: async
                             now = time.monotonic()
                             fps = 0.7 * fps + 0.3 * (1.0 / max(1e-3, now - t_prev))
                             t_prev = now
-                            lens_d = hardware.LAST_LENS_DIOPTERS
+                            lens_d, dist_mm = hardware.LAST_LENS_DIOPTERS, gw.dist_mm
                             annotated, dets = await asyncio.to_thread(
-                                annotate_bgr, bgr, gw.known, fps=fps, rot=hardware.CAMERA_ROTATE, lens_d=lens_d
+                                annotate_bgr, bgr, gw.known, fps=fps, rot=hardware.CAMERA_ROTATE,
+                                lens_d=lens_d, dist_mm=dist_mm,
                             )
                             ok, buf = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
                             if ok:
@@ -447,6 +451,7 @@ async def serve_control(gw: gateway.Gateway, sock_path: str | Path, ready: async
                                     "fps": round(fps, 1), "enrolled": sorted(gw.known),
                                     "lens_diopters": lens_d,
                                     "focus_cm": round(100.0 / lens_d, 1) if lens_d and lens_d > 0.05 else None,
+                                    "dist_mm": dist_mm,
                                     "faces": dets,
                                 })
                     await asyncio.sleep(0.02)
@@ -492,13 +497,13 @@ def _draw_label(img, text: str, x: int, y: int, bg: tuple[int, int, int]):
 
 
 def annotate_bgr(bgr, known: dict[int, list[list[float]]], *,
-                 fps: float = 0.0, rot: int = 0, lens_d: float | None = None):
-    """Run YuNet + SFace + 2-scale MiniFAS on a BGR frame and draw boxes, landmarks, identity, liveness & focus."""
+                 fps: float = 0.0, rot: int = 0, lens_d: float | None = None, dist_mm: int | None = None):
+    """Run YuNet + SFace + 2-scale MiniFAS on a BGR frame and draw boxes, landmarks, identity, liveness & distance."""
     import cv2, numpy as np
     out = bgr.copy()
     h, w = out.shape[:2]
     dets: list[dict] = []
-    too_close = hardware.focus_too_close(lens_d)
+    too_close = hardware.focus_too_close(lens_d) or hardware.tof_too_close(dist_mm)
     if inference.load_models():
         inference._M.detector.setInputSize((w, h))
         _, faces = inference._M.detector.detect(bgr)
@@ -540,6 +545,8 @@ def annotate_bgr(bgr, known: dict[int, list[list[float]]], *,
                          "hint": hint, "luma": luma, "sharp": sharp, "box": [x, y, fw, fh]})
 
     focus_s = f"  focus={lens_d:.2f}D ({100.0/lens_d:.0f}cm)" if (lens_d and lens_d > 0.05) else ""
+    if dist_mm is not None:
+        focus_s += f"  tof={dist_mm}mm"
     if too_close:
         focus_s += " [TOO CLOSE]"
     hud = (f"FPS:{fps:4.1f}  {w}x{h} rot={rot}  enrolled={sorted(known)}{focus_s}  "

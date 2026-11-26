@@ -183,6 +183,10 @@ def run_textual(sock_path: str = DEFAULT_SOCK):
 
             mqtt_st = f"[green]CONNECTED ({s['mqtt_host']})[/green]" if s["mqtt_connected"] else f"[yellow]CONNECTING ({s['mqtt_host']})[/yellow]"
             pir_st = "[green]HIGH (PRESENT)[/green]" if s["present"] else "[dim]LOW (idle)[/dim]"
+            tof_st = ""
+            if s.get("tof_addr"):
+                dm = s.get("dist_mm")
+                tof_st = f"  |  ToF: {'[green]' + str(dm) + 'mm[/green]' if (dm is not None and dm <= s.get('tof_present_mm', 800)) else (f'{dm}mm' if dm is not None else '---')}"
             lux = s["lux"]
             lux_st = f"{lux:6.1f} lux ({'[yellow]DARK[/yellow]' if lux < s['lux_dark'] else '[green]BRIGHT[/green]'})" if lux is not None else "OFF"
             fill_st = f"  |  LED(GPIO {s['fill_led_pin']}): {'[yellow]ON[/yellow]' if s.get('fill_on') else '[dim]OFF[/dim]'}" if s.get("fill_led_pin") else ""
@@ -193,7 +197,7 @@ def run_textual(sock_path: str = DEFAULT_SOCK):
             ai = s.get("last_ai") or {}
             pi_txt = (
                 f"[bold]Pi Gateway (service)[/bold]  MQTT: {mqtt_st}\n"
-                f"PIR (GPIO {s.get('pir_pin') or '-'}): {pir_st}  |  BH1750: {lux_st}{fill_st}\n"
+                f"Presence ({'ToF' if s.get('tof_addr') else 'PIR ' + str(s.get('pir_pin') or '-')}): {pir_st}{tof_st}  |  BH1750: {lux_st}{fill_st}\n"
                 f"MPU6050: {imu_st}\n"
                 f"Waiting owners (from Web): [cyan]{s.get('waiting', [])}[/cyan]  |  Enrolled: {s.get('enrolled', [])} (target UID={self.enroll_uid})\n"
                 f"AI ({s.get('camera') or 'off'}, auto={self.auto_face}): [bold]{ai.get('status', 'idle')}[/bold] "
