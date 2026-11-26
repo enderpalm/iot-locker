@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
-import { Activity, AlertTriangle, BarChart3, CheckCheck, Clock, Copy, Eraser, LayoutGrid, Link2, LockOpen, MessageSquare, Package, RefreshCw, ScanFace, Users, Wrench } from 'lucide-react'
+import { Activity, AlertTriangle, BarChart3, CheckCheck, Clock, Copy, Eraser, LayoutGrid, Link2, Lock, LockOpen, MessageSquare, Package, RefreshCw, ScanFace, Users, Wrench } from 'lucide-react'
 import { API, api, events, useMe, useMode } from '../api'
 import { Broc, Locker, type DoorState } from '../art'
 import { Banner, Button, Chip, Dialog, Dots, Empty, toast } from '../ui'
@@ -474,9 +474,18 @@ const MAINT_ORDER: Record<string, string> = {
   stored: ' The parcel was inside: it is stored now, and its owner got the pickup link.',
   not_delivered: ' It was empty: the order stays open for the courier, and its owner was told.',
 }
+type Latch = { door: string; closed: boolean; locked: boolean | null; ts: string }
+/** "IN" / "OUT" tag with the latch's last known state: green locked, amber unlocked, grey no reading. */
+function LatchTag({ side, latch }: { side: 'in' | 'out'; latch?: Latch }) {
+  const locked = latch?.locked
+  const text = locked == null ? 'no reading' : locked ? 'locked' : latch!.closed ? 'unlocked' : 'unlocked, door open'
+  const Icon = locked === false ? LockOpen : Lock
+  return <span className={`chip ${locked == null ? '' : locked ? 'chip-ok' : 'chip-late'}`} title={`${side === 'in' ? 'Inside' : 'Outside'} door: ${text}${latch ? `, ${ago(latch.ts)}` : ''}`}>
+    {side.toUpperCase()}:<Icon size={15} strokeWidth={2.5} aria-label={text} /></span>
+}
 const doorName = (id?: string | null) => DOORS.find(d => d[0] === id)?.[1] ?? id ?? 'Door'
 export function AdminMaintenance() {
-  const { data, err } = useLive<{ compartments: Comp[]; log: MaintLog[] }>('/admin/maintenance', ['compartment', 'maint', 'wiped'])
+  const { data, err } = useLive<{ compartments: Comp[]; doors: Latch[]; log: MaintLog[] }>('/admin/maintenance', ['compartment', 'maint', 'wiped'])
   const [busy, setBusy] = useState('')
   const [free, setFree] = useState<Comp | null>(null)
   useEffect(() => events('/events/admin', {
@@ -499,7 +508,9 @@ export function AdminMaintenance() {
     <div className="grid grid-2">
       {data.compartments.map(c => { const v = compartmentView(c.state); return (
         <article key={c.compartment} className="card stack">
-          <div className="spread"><h3 style={{ margin: 0 }}>Compartment {c.compartment}</h3><Chip status={v.chip} label={v.label} /></div>
+          <div className="spread"><h3 style={{ margin: 0 }}>Compartment {c.compartment}</h3>
+            <div className="row" style={{ gap: 6 }}><Chip status={v.chip} label={v.label} />
+              {(['in', 'out'] as const).map(s => <LatchTag key={s} side={s} latch={data.doors.find(d => d.door === `c${c.compartment}_${s}`)} />)}</div></div>
           <div className="small">{c.order_id ? `Order #${c.order_id}` : 'Empty'} · {kg(c.grams)} · <span className="muted">changed {ago(c.updated_at)}</span></div>
           <div className="row">
             {(['out', 'in'] as const).map(s => { const d = `c${c.compartment}_${s}`; return (
