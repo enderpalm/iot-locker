@@ -240,7 +240,7 @@ def run_textual(sock_path: str = DEFAULT_SOCK):
                 sc = (s.get("servo_cal") or {}).get(dn) or {"angle": 90, "unlocked": None, "locked": None}
                 u_s = f"{sc['unlocked']}°" if sc.get("unlocked") is not None else "?"
                 l_s = f"{sc['locked']}°" if sc.get("locked") is not None else "?"
-                lines.append(f"Servo cal [[cyan]{dn}[/cyan]]: [bold]{sc['angle']}°[/bold]  (U={u_s} L={l_s})")
+                lines.append(f"Servo cal [cyan]{dn}[/cyan]: [bold]{sc['angle']}°[/bold]  (U={u_s} L={l_s})")
                 esp_txt = "\n".join(lines)
             else:
                 esp_txt = f"[bold]ESP32 UART ({s.get('uart_dev')})[/bold]\n[yellow]Waiting for STATE frame...[/yellow]"
