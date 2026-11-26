@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app import bus, db, settings, sse
 from app.auth import ApiError, hash_token, new_token, require
-from app.notify import notify, send_test
+from app.notify import ack_all_card, channel, mention, notify, send_test
 from app.routes.me import delete_face, has_waiting
 
 router = APIRouter(prefix="/api")
@@ -352,6 +352,7 @@ async def ack_all_alerts(a: Admin):
     if ids:
         sse.push("admin", "alert_acked", {"ids": ids})
         await _audit("admin.ack_all", a, count=len(ids))
+        channel("alert", ack_all_card(len(ids), await mention(a["id"])))
     return {"acked": len(ids)}
 
 

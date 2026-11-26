@@ -69,9 +69,21 @@ def freed_card(order_id: int, compartment: int, seconds: float, by_admin: bool) 
                        _field("Time inside", duration(seconds))]}
 
 
-def maint_card(what: str, admin_id, order_id: int | None = None) -> dict:
-    fields = [_field("Admin", f"#{admin_id}")] + ([_field("Order", f"#{order_id}")] if order_id else [])
+async def mention(user_id) -> str:
+    """`<@discord_id>`: Discord shows the person's name without pinging them (allowed_mentions is empty).
+    Falls back to #id for an account with no Discord link."""
+    did = await db.fetchval("SELECT discord_id FROM users WHERE id = $1", int(user_id)) if user_id else None
+    return f"<@{did}>" if did else f"#{user_id}"
+
+
+def maint_card(what: str, admin: str, order_id: int | None = None) -> dict:
+    fields = [_field("Admin", admin)] + ([_field("Order", f"#{order_id}")] if order_id else [])
     return {"title": f"🔧 {what}", "description": "Maintenance", "color": AMBER, "fields": fields}
+
+
+def ack_all_card(count: int, admin: str) -> dict:
+    return {"title": f"✅ {count} alert{'s' * (count != 1)} acknowledged", "color": GREEN,
+            "description": "Acknowledge all, from the admin page", "fields": [_field("Acknowledged by", admin)]}
 
 
 def device_card(dev: str, online: bool) -> dict:

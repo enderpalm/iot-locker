@@ -16,7 +16,8 @@ OK = {"attempt_id": AID, "attempt": 1, "compared": 1, "best_user_id": 7, "score"
 @pytest.fixture
 def rig(monkeypatch):
     r = type("Rig", (), {})()
-    r.pub, r.sql, r.row = [], [], None
+    r.pub, r.sql, r.row, r.val = [], [], None, None
+    r.by = {}   # SQL fragment -> the row fetchrow returns for it (else r.row)
     monkeypatch.setattr(bridge, "S", State(tel={"weight_g": {}, "doors": {d: True for d in DOORS}},
                                            locks={d: "locked" for d in DOORS}))
 
@@ -28,8 +29,13 @@ def rig(monkeypatch):
 
     async def fetchrow(sql, *a):
         r.sql.append((sql, a))
-        return r.row
+        return next((v for k, v in r.by.items() if k in sql), r.row)
+
+    async def fetchval(sql, *a):
+        r.sql.append((sql, a))
+        return r.val
     monkeypatch.setattr(bridge.bus, "publish", publish)
+    monkeypatch.setattr(bridge.db, "fetchval", fetchval)
     monkeypatch.setattr(bridge.db, "execute", execute)
     monkeypatch.setattr(bridge.db, "fetchrow", fetchrow)
 

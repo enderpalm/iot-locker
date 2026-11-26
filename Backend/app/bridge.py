@@ -15,7 +15,8 @@ from dataclasses import dataclass, field
 
 from app import bus, db, settings
 from app.auth import new_token
-from app.notify import alert_buttons, alert_card, channel, device_card, freed_card, maint_card, notify, stored_card
+from app.notify import (alert_buttons, alert_card, channel, device_card, freed_card, maint_card, mention, notify,
+                        stored_card)
 
 log = logging.getLogger("bridge")
 
@@ -214,7 +215,7 @@ async def on_request(_topic, m):
                          "Ask the front desk for it.", None, oid)
             await _order_event(oid, "removed_by_admin", o["user_id"], c)
             await publish_waiting()
-        channel("log", maint_card(f"Compartment {c} marked free", admin, oid))
+        channel("log", maint_card(f"Compartment {c} marked free", await mention(admin), oid))
         await _flow(job, "freed")
 
     elif t == "admin.wipe":   # the API already emptied the tables; drop what only the bridge remembers
@@ -261,7 +262,7 @@ async def on_ack(_topic, m):
     if m["state"] == "unlocked" and m.get("request_id") == job.request_id:
         job.unlocked = True
         if job.kind == "maint":
-            channel("log", maint_card(f"Door {job.door} unlocked", job.session_id))
+            channel("log", maint_card(f"Door {job.door} unlocked", await mention(job.session_id)))
             await _flow(job, "unlocked")
         elif job.kind == "drop":
             await _set_comp(job.compartment, "unlocked_outside", job.order_id)
