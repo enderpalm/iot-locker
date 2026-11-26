@@ -246,3 +246,12 @@ def test_drop_start_refused_by_interlock_aborts_session(rig, monkeypatch):
     assert [a for s, a in rig.sql if s.startswith("UPDATE drop_sessions SET status = 'aborted'")] == [("s1",)]
     flow = rig.topics("locker/event/flow")
     assert len(flow) == 1 and flow[0]["flow"] == "drop" and flow[0]["reason"] == "interlock"
+
+
+def test_latch_changes_are_recorded_once(rig):
+    async def go():
+        await on_ack("t", {"door": "c1_out", "state": "unlocked", "ok": True})   # no job: still recorded
+        await on_ack("t", {"door": "c1_out", "state": "unlocked", "ok": True})   # unchanged: not again
+    asyncio.run(go())
+    rows = [a for s, a in rig.sql if s.startswith("INSERT INTO telemetry_doors")]
+    assert rows == [("c1_out", True, False)] and bridge.S.locks["c1_out"] == "unlocked"

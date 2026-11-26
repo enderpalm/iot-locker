@@ -188,6 +188,8 @@ MAINT_LOG = ["admin.unlock", "admin.free"]
 @router.get("/admin/maintenance")
 async def maintenance(_a: Admin):
     return {"compartments": await db.fetch("SELECT * FROM v_locker_now ORDER BY compartment"),
+            "doors": await db.fetch("SELECT DISTINCT ON (door) door, closed, locked, ts FROM telemetry_doors "
+                                    "ORDER BY door, ts DESC"),
             "log": await db.fetch(
                 "SELECT e.ts, e.type, e.compartment, e.order_id, e.detail, coalesce(u.first_name, u.display_name) "
                 "AS by_name FROM events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.type = ANY($1::text[]) "

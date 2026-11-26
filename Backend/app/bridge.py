@@ -249,8 +249,19 @@ def _job_for(door: str) -> Job | None:
     return j if j and j.door == door else None
 
 
+async def _latch(door: str, state: str | None):
+    """Track a latch, and record each change in telemetry_doors: the admin pages read the latest row per door."""
+    if not state or S.locks.get(door) == state:
+        return
+    S.locks[door] = state
+    closed = (S.tel or {}).get("doors", {}).get(door)
+    if closed is not None:
+        await db.execute("INSERT INTO telemetry_doors (ts, door, closed, locked) VALUES (now(), $1, $2, $3)",
+                         door, closed, state == "locked")
+
+
 async def on_ack(_topic, m):
-    S.locks[m["door"]] = m.get("state")
+    await _latch(m["door"], m.get("state"))
     job = _job_for(m["door"])
     if not job:
         return
@@ -309,7 +320,8 @@ async def on_door(_topic, m):
 
 async def on_telemetry(_topic, m):
     S.tel = m
-    S.locks.update(m.get("locks", {}))
+    for door, state in m.get("locks", {}).items():
+        await _latch(door, state)
     now = time.monotonic()
     for c, g in m.get("weight_g", {}).items():
         S.samples[int(c)].append((now, g))
