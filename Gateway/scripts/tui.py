@@ -83,6 +83,8 @@ def run_textual(sock_path: str = DEFAULT_SOCK):
             ("t", "uart_tare", "UART Tare"), ("f", "face", "Face"),
             ("n", "enroll", "Enroll"), ("a", "auto_face", "AutoFace"),
             ("c", "calib_imu", "CalibIMU"), ("l", "matrix", "Matrix"),
+            ("v", "servo_door", "SrvDoor"), ("[", "servo_step(-5)", "Srv-5°"), ("]", "servo_step(5)", "Srv+5°"),
+            ("comma", "servo_step(-1)", "Srv-1°"), ("full_stop", "servo_step(1)", "Srv+1°"),
             ("q", "quit", "Quit"),
         ]
 
@@ -91,6 +93,7 @@ def run_textual(sock_path: str = DEFAULT_SOCK):
             self.client = GatewayClient(sock_path)
             self.state: dict | None = None
             self.enroll_uid = 1
+            self.servo_door_idx = 1             # default c1_in
             self.auto_face = False
             self._conn_task: asyncio.Task | None = None
 
@@ -120,6 +123,16 @@ def run_textual(sock_path: str = DEFAULT_SOCK):
                     yield Button("S2 Tare+50", id="t-1-50")
                     yield Button("S2 Tare-50", id="t-1--50")
                     yield Button("UART Tare", id="uart-tare", variant="warning")
+                with Horizontal(classes="btn-row"):
+                    yield Button("[v] Door:c1_in", id="srv-door", variant="primary")
+                    yield Button("-10°", id="srv--10")
+                    yield Button("-5°", id="srv--5")
+                    yield Button("-1°", id="srv--1")
+                    yield Button("+1°", id="srv-1")
+                    yield Button("+5°", id="srv-5")
+                    yield Button("+10°", id="srv-10")
+                    yield Button("Save Unlock", id="srv-save-u", variant="success")
+                    yield Button("Save Lock", id="srv-save-l", variant="warning")
                 with Horizontal(classes="btn-row"):
                     yield Button("[f] Face Try", id="ai-face", variant="success")
                     yield Button("[n] Enroll", id="ai-enroll", variant="primary")
@@ -223,6 +236,11 @@ def run_textual(sock_path: str = DEFAULT_SOCK):
                     door_row.append(f"[{i+1}]{dn}:{c}/{l}")
                 lines.append("  ".join(door_row[:2]))
                 lines.append("  ".join(door_row[2:]))
+                dn = node.DOORS[self.servo_door_idx]
+                sc = (s.get("servo_cal") or {}).get(dn) or {"angle": 90, "unlocked": None, "locked": None}
+                u_s = f"{sc['unlocked']}°" if sc.get("unlocked") is not None else "?"
+                l_s = f"{sc['locked']}°" if sc.get("locked") is not None else "?"
+                lines.append(f"Servo cal [[cyan]{dn}[/cyan]]: [bold]{sc['angle']}°[/bold]  (U={u_s} L={l_s})")
                 esp_txt = "\n".join(lines)
             else:
                 esp_txt = f"[bold]ESP32 UART ({s.get('uart_dev')})[/bold]\n[yellow]Waiting for STATE frame...[/yellow]"
@@ -257,6 +275,10 @@ def run_textual(sock_path: str = DEFAULT_SOCK):
             elif bid == "ai-auto": self.action_auto_face()
             elif bid == "imu-cal": self.action_calib_imu()
             elif bid == "mat-cyc": self.action_matrix()
+            elif bid == "srv-door": self.action_servo_door()
+            elif bid == "srv-save-u": self._servo_save(1)
+            elif bid == "srv-save-l": self._servo_save(2)
+            elif bid.startswith("srv-"): self.action_servo_step(int(bid.split("-", 1)[1]))
             elif bid == "log-clr": self.query_one("#log-box", RichLog).clear()
 
         def action_reed(self, idx: int): self._send({"cmd": "reed", "idx": idx})
@@ -270,6 +292,18 @@ def run_textual(sock_path: str = DEFAULT_SOCK):
             self._write_log(f"[tui] Auto-face: {'ON' if self.auto_face else 'OFF'}")
         def action_calib_imu(self): self._send({"cmd": "calib_imu"})
         def action_matrix(self): self._send({"cmd": "matrix"})
+        def action_servo_door(self):
+            self.servo_door_idx = (self.servo_door_idx + 1) % len(node.DOORS)
+            dn = node.DOORS[self.servo_door_idx]
+            try:
+                self.query_one("#srv-door", Button).label = f"[v] Door:{dn}"
+            except Exception:
+                pass
+            self._render_state()
+        def action_servo_step(self, delta: int):
+            self._send({"cmd": "servo", "door": node.DOORS[self.servo_door_idx], "op": 0, "delta": delta})
+        def _servo_save(self, op: int):
+            self._send({"cmd": "servo", "door": node.DOORS[self.servo_door_idx], "op": op, "delta": 0})
 
         async def on_unmount(self):
             if self._conn_task:

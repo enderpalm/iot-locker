@@ -407,6 +407,7 @@ Each frame type is either **R** (reliable) or **U** (unreliable):
 | `0x82` | `LED` | `slot u8`, `pattern u8`, `hold_s u8` (3) | R | per-slot LED: `0` off, `1` on, `2` slow blink (1 Hz), `3` fast blink (4 Hz). `hold_s` from 1 to 255 is how long the override lasts. `0` means until the next latch change. |
 | `0x83` | `TARE` | `slot u8` (1) | R | zero that slot's load cell now. Answered by the next `STATE`. Ignored unless both doors of the slot are closed. |
 | `0x84` | `SYNC` | none (0) | R | the Pi (re)started. The ESP32 answers with `HELLO`. |
+| `0x85` | `SERVO` | `door u8`, `op u8`, `angle u8` (3) | R | live servo angle calibration (`door` `0`–`3`, `angle` `0`–`180`°): `op` `0` preview angle, `1` save `unlockedDeg` to NVS, `2` save `lockedDeg` to NVS. |
 
 - **Who owns the slot LEDs:** by default, the ESP32 lights a slot's LED while either of its latches is unlocked. An `LED` frame overrides that for `hold_s`, for example to blink the slot that a face pickup opened.
 - `ponytail:` the LED color isn't decided yet. Add a `color` byte (and bump `proto`) once the LED hardware is chosen.

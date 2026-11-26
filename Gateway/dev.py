@@ -60,6 +60,9 @@ class FakeNode:
             return True
         return False
 
+    def servo(self, door: str | int, op: int, angle: int) -> bool:
+        return True
+
 
 class VirtualEsp32:
     """Virtual ESP32 node speaking the real COBS + CRC-16 UART binary protocol (protocol.md §3) over an OS pty pair."""
@@ -72,6 +75,8 @@ class VirtualEsp32:
         self.weights, self.tare_g = [0, 0], [0, 0]
         self.doors, self.locks = [True] * 4, [True] * 4
         self.opened, self.ttl_end = [False] * 4, [0.0] * 4
+        self.servo_angles = [[20, 110] for _ in range(4)]   # [unlockedDeg, lockedDeg]
+        self.servo_preview = [90] * 4
         self.leds, self.faults, self.last_state_at, self._closed = [(0, 0), (0, 0)], 0, 0.0, False
         self._send(node.T_HELLO, struct.pack("<BBBBB", node.PROTO_VERSION, 1, 0, 0, 1))
 
@@ -175,6 +180,12 @@ class VirtualEsp32:
             if self.doors[s * 2] and self.doors[s * 2 + 1]:
                 self.tare_g[s] = self.weights[s]
                 self.last_state_at = 0.0
+        elif ftype == node.T_SERVO:
+            idx, op, deg = struct.unpack("<BBB", payload)
+            if idx < 4 and op <= 2 and deg <= 180:
+                self.servo_preview[idx] = deg
+                if op in (1, 2):
+                    self.servo_angles[idx][op - 1] = deg
 
     def loop(self):
         while not self._closed:
@@ -233,6 +244,7 @@ def snapshot(gw: gateway.Gateway) -> dict:
         "raw_weights": list(sim.weights) if sim else None,
         "tare_g": list(sim.tare_g) if sim else None,
         "node": snap,
+        "servo_cal": getattr(gw, "servo_cal", None),
         "matrix_icon": gw.matrix.current if gw.matrix else "clear",
         "matrix_rows": list(gw.matrix.rows) if gw.matrix else [0] * 8,
     }
@@ -247,6 +259,8 @@ async def serve_control(gw: gateway.Gateway, sock_path: str | Path, ready: async
     recent: deque[str] = deque(maxlen=150)
     clients: set[asyncio.StreamWriter] = set()
     matrix_idx = [0]
+    if not hasattr(gw, "servo_cal"):
+        gw.servo_cal = {d: {"angle": 90, "unlocked": None, "locked": None} for d in node.DOORS}
 
     def broadcast(obj: dict):
         if not clients:
@@ -325,6 +339,26 @@ async def serve_control(gw: gateway.Gateway, sock_path: str | Path, ready: async
                 gw.matrix.show(f"slot_{s}" if res["state"] == "unlocked" else f"locked_{s}", hold_s=5.0 if res["state"] == "unlocked" else 3.5)
             emit(f"UART CMD ({door}): {res}")
             return {"ok": bool(res.get("ok")), "result": res}
+        if cmd == "servo":
+            if not link or not hasattr(link, "servo"):
+                return {"ok": False, "error": "no_link"}
+            door = str(m.get("door", "c1_in"))
+            if door not in node.DOORS:
+                return {"ok": False, "error": "bad_door"}
+            op = int(m.get("op", 0))
+            st = gw.servo_cal[door]
+            angle = max(0, min(180, int(m["angle"]) if "angle" in m else st["angle"] + int(m.get("delta", 0))))
+            async with gw.node.lock:
+                ok = await asyncio.to_thread(link.servo, door, op, angle)
+            if ok:
+                st["angle"] = angle
+                if op == 1:
+                    st["unlocked"] = angle
+                elif op == 2:
+                    st["locked"] = angle
+            tag = {0: "preview", 1: "SAVED UNLOCK", 2: "SAVED LOCK"}.get(op, str(op))
+            emit(f"UART SERVO ({door}): {tag}={angle}° -> {'OK' if ok else 'FAIL'}")
+            return {"ok": ok, "door": door, "op": op, "angle": angle}
         if cmd == "calib_imu":
             if not gw.node or not gw.node.imu:
                 emit("MPU6050 off")

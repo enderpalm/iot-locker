@@ -17,10 +17,10 @@ LINK_TIMEOUT_S, R_ACK_TIMEOUT_S, R_MAX_TRIES, CMD_RESULT_TIMEOUT_S = float(e("LI
 PROTO_VERSION = 1
 
 T_LINK_ACK, T_HELLO, T_STATE, T_DOOR, T_RESULT, T_ALERT = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05
-T_CMD, T_LED, T_TARE, T_SYNC = 0x81, 0x82, 0x83, 0x84
+T_CMD, T_LED, T_TARE, T_SYNC, T_SERVO = 0x81, 0x82, 0x83, 0x84, 0x85
 PAYLOAD_LEN = {T_LINK_ACK: 1, T_HELLO: 5, T_STATE: 7, T_DOOR: 2, T_RESULT: 4, T_ALERT: 2,
-               T_CMD: 3, T_LED: 3, T_TARE: 1, T_SYNC: 0}
-R_TYPES = {T_HELLO, T_DOOR, T_RESULT, T_ALERT, T_CMD, T_LED, T_TARE, T_SYNC}
+               T_CMD: 3, T_LED: 3, T_TARE: 1, T_SYNC: 0, T_SERVO: 3}
+R_TYPES = {T_HELLO, T_DOOR, T_RESULT, T_ALERT, T_CMD, T_LED, T_TARE, T_SYNC, T_SERVO}
 RESULT_REASONS = {0: None, 1: "interlock", 2: "door_open", 3: "fault", 4: "fault"}
 ALERT_TYPES = {
     1: ("forced_door", "door opened while its latch was locked"),
@@ -288,6 +288,17 @@ class SerialLink:
     def tare(self, slot: int) -> bool:
         try:
             self.send_r(T_TARE, struct.pack("<B", slot))
+            return True
+        except OSError:
+            return False
+
+    def servo(self, door: str | int, op: int, angle: int) -> bool:
+        """Send SERVO (0x85): op 0=preview angle, 1=save unlockedDeg, 2=save lockedDeg (0..180 deg)."""
+        idx = door if isinstance(door, int) else DOORS.index(door)
+        if not (0 <= idx < len(DOORS)) or op not in (0, 1, 2):
+            return False
+        try:
+            self.send_r(T_SERVO, struct.pack("<BBB", idx, op, max(0, min(180, int(angle)))))
             return True
         except OSError:
             return False

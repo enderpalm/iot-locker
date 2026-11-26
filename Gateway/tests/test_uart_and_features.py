@@ -578,6 +578,24 @@ def test_vl53l0x_filters_invalid_status_and_blocks_closeup_spoof(monkeypatch):
     assert d == 180 and len(wakes) == 2 and hardware.tof_too_close(d, 250)
 
 
+def test_uart_servo_calibration_frame_roundtrip_and_persist():
+    """SerialLink.servo() sends COBS+CRC16 SERVO (0x85) frames to preview and memorize unlock/lock angles."""
+    sim, link = dev.open_virtual_esp32(start_threads=True)
+    try:
+        for _ in range(30):
+            if link.last_state is not None:
+                break
+            time.sleep(0.02)
+        assert link.servo("c1_in", 0, 85) is True
+        assert link.servo("c1_in", 1, 35) is True
+        assert link.servo("c1_in", 2, 125) is True
+        assert sim.servo_preview[1] == 125
+        assert sim.servo_angles[1] == [35, 125]
+    finally:
+        sim.close()
+
+
+
 
 
 
