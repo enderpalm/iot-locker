@@ -37,26 +37,36 @@ def test_liveness_auth_validation_and_ensemble(monkeypatch):
     assert body["live"] is False and body["score"] == 0.22 and body["model"] == "wide_2.7x+tight_98"
 
 
-def test_liveness_vlm_tiebreaker_and_keep_alive(monkeypatch):
+def test_liveness_fail_secure_ensemble_and_vlm_veto(monkeypatch):
     class FakeEns:
         providers = ["CPUExecutionProvider"]
         wide, tight = object(), object()
         def score_bgr(self, _bgr):
-            return {"wide_2.7x": 0.42, "tight_98": 0.85}
+            return {"wide_2.7x": 0.90, "tight_98": 0.85}
 
-    seen = {}
-    async def fake_vlm(_img):
-        seen["called"] = True
-        return True, 0.94, "real person in dim room"
+    # Case 1: ONNX thinks real, VLM spots phone -> fail-secure min() rejects spoof
+    async def vlm_spoof(_img):
+        return False, 0.05, "fingers holding phone screen"
 
     monkeypatch.setattr(liveness_app, "LIVENESS_TOKEN", "")
     monkeypatch.setattr(liveness_app, "ENSEMBLE", FakeEns())
     monkeypatch.setattr(liveness_app, "OLLAMA_URL", "http://127.0.0.1:11434")
-    monkeypatch.setattr(liveness_app, "_ollama_vlm", fake_vlm)
+    monkeypatch.setattr(liveness_app, "_ollama_vlm", vlm_spoof)
     client = TestClient(liveness_app.app)
 
-    r = client.post("/api/gateway/liveness", json={"attempt_id": "a2", "image": _sample_jpg_b64(), "local_score": 0.42})
-    assert r.status_code == 200 and seen["called"]
+    r = client.post("/api/gateway/liveness", json={"attempt_id": "a2", "image": _sample_jpg_b64(), "local_score": 0.72})
+    assert r.status_code == 200
     body = r.json()
-    assert body["live"] is True and body["score"] == 0.94 and body["scores"]["vlm"] == 0.94
-    assert body["reason"] == "real person in dim room"
+    assert body["live"] is False and body["score"] == 0.05 and body["reason"] == "fingers holding phone screen"
+
+    # Case 2: VLM misses spoof (0.95) while ONNX catches it (0.04) -> fail-secure min() still rejects
+    class FakeEnsSpoof(FakeEns):
+        def score_bgr(self, _bgr):
+            return {"wide_2.7x": 0.04, "tight_98": 0.62}
+    async def vlm_miss(_img):
+        return True, 0.95, "natural lighting"
+
+    monkeypatch.setattr(liveness_app, "ENSEMBLE", FakeEnsSpoof())
+    monkeypatch.setattr(liveness_app, "_ollama_vlm", vlm_miss)
+    r2 = client.post("/api/gateway/liveness", json={"attempt_id": "a3", "image": _sample_jpg_b64(), "local_score": 0.55})
+    assert r2.status_code == 200 and r2.json()["live"] is False and r2.json()["score"] == 0.04

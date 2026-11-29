@@ -29,8 +29,9 @@ async def _lifespan(_app: FastAPI):
     if OLLAMA_URL:
         try:
             await _HTTP.post(f"{OLLAMA_URL}/api/generate",
-                             json={"model": OLLAMA_MODEL, "prompt": "", "keep_alive": -1}, timeout=30.0)
-            log.info("warmed up ollama model %s (keep_alive=-1)", OLLAMA_MODEL)
+                             json={"model": OLLAMA_MODEL, "prompt": "", "keep_alive": -1,
+                                   "options": {"num_ctx": 1024}}, timeout=120.0)
+            log.info("warmed up ollama model %s (keep_alive=-1, num_ctx=1024)", OLLAMA_MODEL)
         except Exception as err:
             log.warning("ollama warmup failed (%s); will retry on first request", err)
     try:
@@ -43,9 +44,13 @@ async def _lifespan(_app: FastAPI):
 app = FastAPI(title="Anti-Fanum Tax Vault — Cloud Liveness", lifespan=_lifespan)
 
 VLM_PROMPT = (
-    "Face anti-spoofing check. Is this a REAL LIVE person physically in front of the camera, or a SPOOF "
-    "(phone/tablet screen, bezels, fingers holding a device, glare, printed paper, mask)? "
-    'Reply JSON only: {"live": true|false, "score": 0.0..1.0, "reason": "short 5-word reason"}.'
+    "Inspect this security camera crop for a face presentation attack (a photo or video shown on a phone/tablet/monitor "
+    "or printed on paper instead of a live person standing in front of the camera). "
+    "Answer strictly in JSON with these exact booleans:\n"
+    '{"screen_or_bezel": bool, "fingers_holding_device_or_photo": bool, "printed_paper_or_flat_photo": bool, '
+    '"screen_glare_or_pixels": bool, "real_person_not_on_screen": bool, "reason": "max 6 words"}\n'
+    "If ANY phone edge, bezel, screen border, hand/fingers holding a phone or paper, or flat screen reflection is visible, "
+    "set the matching cue to true and real_person_not_on_screen to false."
 )
 
 
@@ -109,7 +114,7 @@ async def _ollama_vlm(image_b64: str) -> tuple[bool, float, str]:
     body = {
         "model": OLLAMA_MODEL, "prompt": VLM_PROMPT, "images": [image_b64],
         "format": "json", "stream": False, "keep_alive": -1,
-        "options": {"num_ctx": 1024, "temperature": 0, "num_predict": 48},
+        "options": {"num_ctx": 1024, "temperature": 0, "num_predict": 80},
     }
     if _HTTP is not None:
         r = (await _HTTP.post(f"{OLLAMA_URL}/api/generate", json=body)).raise_for_status().json()
@@ -117,8 +122,16 @@ async def _ollama_vlm(image_b64: str) -> tuple[bool, float, str]:
         async with httpx.AsyncClient(timeout=8.0) as h:
             r = (await h.post(f"{OLLAMA_URL}/api/generate", json=body)).raise_for_status().json()
     parsed = json.loads(r["response"])
-    score = round(max(0.0, min(1.0, float(parsed.get("score", 1.0 if parsed.get("live") else 0.0)))), 4)
-    return bool(parsed.get("live")) and score >= CLOUD_LIVE_THRESHOLD, score, str(parsed.get("reason", ""))[:80]
+    cue_keys = ("screen_or_bezel", "fingers_holding_device_or_photo",
+                "printed_paper_or_flat_photo", "screen_glare_or_pixels")
+    spoof_cues = [k for k in cue_keys if bool(parsed.get(k))]
+    real_flag = bool(parsed.get("real_person_not_on_screen", parsed.get("live", False)))
+    live = (not spoof_cues) and real_flag
+    score = 0.05 if spoof_cues else (0.95 if live else 0.25)
+    reason = str(parsed.get("reason", ""))[:80]
+    if spoof_cues and not reason:
+        reason = ",".join(spoof_cues)[:80]
+    return live, score, reason
 
 
 @app.get("/health")
@@ -167,13 +180,9 @@ async def liveness(body: LivenessIn, authorization: str | None = Header(None)):
     if not scores:
         raise HTTPException(503, "No liveness models loaded")
 
-    # When VLM is configured and answers, let it act as the semantic tiebreaker for uncertain local frames
-    # (avoids wide_2.7x double-vetoing real faces); otherwise fail-secure min() across ONNX models.
-    if vlm_res is not None:
-        live, score = vlm_res
-    else:
-        score = round(min(scores.values()), 4)
-        live = score >= CLOUD_LIVE_THRESHOLD
+    # Fail-secure ensemble: min() across all loaded models so any ONNX or VLM spoof cue vetoes the frame.
+    score = round(min(scores.values()), 4)
+    live = score >= CLOUD_LIVE_THRESHOLD and (vlm_res is None or vlm_res[0])
     ms = int((time.monotonic() - t0) * 1000)
     model_name = "+".join(scores.keys())
     log.info("liveness attempt=%s local=%s score=%.4f live=%s scores=%s ms=%d",
