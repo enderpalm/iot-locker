@@ -172,6 +172,20 @@ def cloud_enabled() -> bool:
     return bool(LIVENESS_URL or GEMINI_API_KEY)
 
 
+_HTTP_CACHE: tuple[tuple[int, type, float], object] | None = None
+
+
+def _http_client(timeout: float):
+    """Reuse one keep-alive AsyncClient per running event loop (avoids per-request TCP/TLS handshakes)."""
+    global _HTTP_CACHE
+    key = (id(asyncio.get_running_loop()), httpx.AsyncClient, timeout)
+    if _HTTP_CACHE is not None and _HTTP_CACHE[0] == key and not getattr(_HTTP_CACHE[1], "is_closed", False):
+        return _HTTP_CACHE[1]
+    client = httpx.AsyncClient(timeout=timeout)
+    _HTTP_CACHE = (key, client)
+    return client
+
+
 async def cloud_liveness(crop_b64: str, attempt_id: str | None = None, local_score: float | None = None) -> dict:
     """POST LIVENESS_URL (protocol.md §2.5.2), or call Gemini directly when GEMINI_API_KEY is set for testing.
     ponytail: direct Gemini from Pi is for testing only; keep API keys on Proxmox/Backend in production."""
@@ -180,8 +194,7 @@ async def cloud_liveness(crop_b64: str, attempt_id: str | None = None, local_sco
         headers = {"Authorization": f"Bearer {LIVENESS_TOKEN}"} if LIVENESS_TOKEN else {}
         body = {k: v for k, v in (("image", crop_b64), ("attempt_id", attempt_id), ("local_score", local_score)) if v is not None}
         try:
-            async with httpx.AsyncClient(timeout=LIVENESS_TIMEOUT_S) as h:
-                r = (await h.post(LIVENESS_URL, json=body, headers=headers)).raise_for_status().json()
+            r = (await _http_client(LIVENESS_TIMEOUT_S).post(LIVENESS_URL, json=body, headers=headers)).raise_for_status().json()
         except (httpx.HTTPError, ValueError):
             return {"result": "unavailable"}
         if "live" not in r and "score" not in r:
@@ -202,8 +215,7 @@ async def cloud_liveness(crop_b64: str, attempt_id: str | None = None, local_sco
                                  "thinkingConfig": {"thinkingBudget": 0}},
         }
         try:
-            async with httpx.AsyncClient(timeout=LIVENESS_TIMEOUT_S) as h:
-                r = (await h.post(url, json=payload, headers={"x-goog-api-key": GEMINI_API_KEY})).raise_for_status().json()
+            r = (await _http_client(LIVENESS_TIMEOUT_S).post(url, json=payload, headers={"x-goog-api-key": GEMINI_API_KEY})).raise_for_status().json()
             parsed = json.loads(r["candidates"][0]["content"]["parts"][0]["text"])
             score = round(max(0.0, min(1.0, float(parsed.get("score", 1.0 if parsed.get("live") else 0.0)))), 4)
             live = bool(parsed.get("live")) and score >= CLOUD_LIVE_THRESHOLD

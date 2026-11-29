@@ -1,0 +1,58 @@
+name: Liveness CI & GHCR Image
+
+on:
+  push:
+    branches: [Gateway, main]
+    paths: ["Liveness/**", ".github/workflows/liveness.yml"]
+    tags: ["liveness-v*"]
+  pull_request:
+    branches: [Gateway, main]
+    paths: ["Liveness/**", ".github/workflows/liveness.yml"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Liveness unit tests
+        working-directory: Liveness
+        run: uv run pytest -q
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        if: github.event_name == 'push'
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/iot-locker-liveness
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ github.ref_name == 'Gateway' }}
+            type=semver,pattern={{version}},prefix=liveness-v
+            type=sha
+
+      - name: Build and push image to GHCR
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@v6
+        with:
+          context: Liveness
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

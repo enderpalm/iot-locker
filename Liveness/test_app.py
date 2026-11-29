@@ -35,3 +35,28 @@ def test_liveness_auth_validation_and_ensemble(monkeypatch):
     body = r.json()
     # min(0.88, 0.22) = 0.22 < 0.5 -> spoof rejected
     assert body["live"] is False and body["score"] == 0.22 and body["model"] == "wide_2.7x+tight_98"
+
+
+def test_liveness_vlm_tiebreaker_and_keep_alive(monkeypatch):
+    class FakeEns:
+        providers = ["CPUExecutionProvider"]
+        wide, tight = object(), object()
+        def score_bgr(self, _bgr):
+            return {"wide_2.7x": 0.42, "tight_98": 0.85}
+
+    seen = {}
+    async def fake_vlm(_img):
+        seen["called"] = True
+        return True, 0.94, "real person in dim room"
+
+    monkeypatch.setattr(liveness_app, "LIVENESS_TOKEN", "")
+    monkeypatch.setattr(liveness_app, "ENSEMBLE", FakeEns())
+    monkeypatch.setattr(liveness_app, "OLLAMA_URL", "http://127.0.0.1:11434")
+    monkeypatch.setattr(liveness_app, "_ollama_vlm", fake_vlm)
+    client = TestClient(liveness_app.app)
+
+    r = client.post("/api/gateway/liveness", json={"attempt_id": "a2", "image": _sample_jpg_b64(), "local_score": 0.42})
+    assert r.status_code == 200 and seen["called"]
+    body = r.json()
+    assert body["live"] is True and body["score"] == 0.94 and body["scores"]["vlm"] == 0.94
+    assert body["reason"] == "real person in dim room"

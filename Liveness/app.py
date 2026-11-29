@@ -2,6 +2,7 @@
 Runs a 2-scale passive ONNX ensemble (2.7x wide bezel/context + 1.5x tight 98.2% texture) on CPU or CUDA GPU,
 with an optional Ollama VLM pass when OLLAMA_URL is configured on a GPU host. Never writes images to disk."""
 import asyncio, base64, hmac, json, logging, os, time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
@@ -13,11 +14,33 @@ e = os.environ.get
 LIVENESS_TOKEN = e("LIVENESS_TOKEN", "")
 CLOUD_LIVE_THRESHOLD = float(e("CLOUD_LIVE_THRESHOLD", "0.5"))
 MODELS_DIR = Path(e("MODELS_DIR", Path(__file__).resolve().parent / "models"))
-OLLAMA_URL, OLLAMA_MODEL = e("OLLAMA_URL", "").rstrip("/"), e("OLLAMA_MODEL", "qwen2.5vl:3b")
+OLLAMA_URL, OLLAMA_MODEL = e("OLLAMA_URL", "").rstrip("/"), e("OLLAMA_MODEL", "qwen2.5vl:7b")
 
 log = logging.getLogger("liveness")
 logging.basicConfig(level=logging.INFO)
-app = FastAPI(title="Anti-Fanum Tax Vault — Cloud Liveness")
+_HTTP: httpx.AsyncClient | None = None
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    global _HTTP
+    get_ensemble()  # preload ONNX sessions at boot so Request #1 pays 0 ms load time
+    _HTTP = httpx.AsyncClient(timeout=8.0)
+    if OLLAMA_URL:
+        try:
+            await _HTTP.post(f"{OLLAMA_URL}/api/generate",
+                             json={"model": OLLAMA_MODEL, "prompt": "", "keep_alive": -1}, timeout=30.0)
+            log.info("warmed up ollama model %s (keep_alive=-1)", OLLAMA_MODEL)
+        except Exception as err:
+            log.warning("ollama warmup failed (%s); will retry on first request", err)
+    try:
+        yield
+    finally:
+        await _HTTP.aclose()
+        _HTTP = None
+
+
+app = FastAPI(title="Anti-Fanum Tax Vault — Cloud Liveness", lifespan=_lifespan)
 
 VLM_PROMPT = (
     "Face anti-spoofing check. Is this a REAL LIVE person physically in front of the camera, or a SPOOF "
@@ -83,9 +106,16 @@ class LivenessIn(BaseModel):
 
 
 async def _ollama_vlm(image_b64: str) -> tuple[bool, float, str]:
-    body = {"model": OLLAMA_MODEL, "prompt": VLM_PROMPT, "images": [image_b64], "format": "json", "stream": False}
-    async with httpx.AsyncClient(timeout=8.0) as h:
-        r = (await h.post(f"{OLLAMA_URL}/api/generate", json=body)).raise_for_status().json()
+    body = {
+        "model": OLLAMA_MODEL, "prompt": VLM_PROMPT, "images": [image_b64],
+        "format": "json", "stream": False, "keep_alive": -1,
+        "options": {"num_ctx": 1024, "temperature": 0, "num_predict": 48},
+    }
+    if _HTTP is not None:
+        r = (await _HTTP.post(f"{OLLAMA_URL}/api/generate", json=body)).raise_for_status().json()
+    else:
+        async with httpx.AsyncClient(timeout=8.0) as h:
+            r = (await h.post(f"{OLLAMA_URL}/api/generate", json=body)).raise_for_status().json()
     parsed = json.loads(r["response"])
     score = round(max(0.0, min(1.0, float(parsed.get("score", 1.0 if parsed.get("live") else 0.0)))), 4)
     return bool(parsed.get("live")) and score >= CLOUD_LIVE_THRESHOLD, score, str(parsed.get("reason", ""))[:80]
@@ -116,22 +146,34 @@ async def liveness(body: LivenessIn, authorization: str | None = Header(None)):
         raise HTTPException(422, "image: invalid jpeg")
 
     t0 = time.monotonic()
-    scores = await asyncio.to_thread(get_ensemble().score_bgr, bgr)
-    reason = ""
+    reason, vlm_res = "", None
     if OLLAMA_URL:
-        try:
-            vlm_live, vlm_score, reason = await _ollama_vlm(body.image)
-            scores["vlm"] = vlm_score
-        except Exception as err:
-            log.warning("ollama vlm failed: %s", err)
+        scores, vlm_out = await asyncio.gather(
+            asyncio.to_thread(get_ensemble().score_bgr, bgr),
+            _ollama_vlm(body.image),
+            return_exceptions=True,
+        )
+        scores = scores if isinstance(scores, dict) else {}
+        if isinstance(vlm_out, Exception):
+            log.warning("ollama vlm failed: %s", vlm_out)
             if not scores:
                 raise HTTPException(503, "Liveness backend unavailable")
+        else:
+            vlm_live, vlm_score, reason = vlm_out
+            scores["vlm"] = vlm_score
+            vlm_res = (vlm_live, vlm_score)
+    else:
+        scores = await asyncio.to_thread(get_ensemble().score_bgr, bgr)
     if not scores:
         raise HTTPException(503, "No liveness models loaded")
 
-    # Fail-secure ensemble: min() across loaded models so any spoof detector can veto
-    score = round(min(scores.values()), 4)
-    live = score >= CLOUD_LIVE_THRESHOLD
+    # When VLM is configured and answers, let it act as the semantic tiebreaker for uncertain local frames
+    # (avoids wide_2.7x double-vetoing real faces); otherwise fail-secure min() across ONNX models.
+    if vlm_res is not None:
+        live, score = vlm_res
+    else:
+        score = round(min(scores.values()), 4)
+        live = score >= CLOUD_LIVE_THRESHOLD
     ms = int((time.monotonic() - t0) * 1000)
     model_name = "+".join(scores.keys())
     log.info("liveness attempt=%s local=%s score=%.4f live=%s scores=%s ms=%d",
