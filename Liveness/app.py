@@ -66,6 +66,7 @@ class Ensemble:
         self.providers = providers
         self.wide = self._load(folder / "minifasnet_v2.onnx", providers)
         self.tight = self._load(folder / "best_model_98.onnx", providers)
+        self.resnet18 = self._load(folder / "spoof_resnet18_s1.6_fp16.onnx", providers)
 
     @staticmethod
     def _load(path: Path, providers: list[str]):
@@ -77,20 +78,27 @@ class Ensemble:
 
     def score_bgr(self, bgr: np.ndarray) -> dict[str, float]:
         out: dict[str, float] = {}
+        h, w = bgr.shape[:2]
         if self.wide is not None:
             # Minivision Silent-Face 2.7x: 80x80 BGR float32 in [0..255], class 1 = real
             img = cv2.resize(bgr, (80, 80), interpolation=cv2.INTER_AREA).astype(np.float32)
             logits = self.wide.run(None, {self.wide.get_inputs()[0].name: np.transpose(img, (2, 0, 1))[None, ...]})[0][0]
             out["wide_2.7x"] = round(float(_softmax(logits)[1]), 4)
         if self.tight is not None:
-            # Center-crop inner 60% (1.5x / 2.5x) -> 128x128 RGB [0..1] INTER_AREA, class 0 = real
-            h, w = bgr.shape[:2]
+            # Center-crop inner 60% (1.5x / 2.5x) -> 128x128 RGB [0..1], class 0 = real
             m_y, m_x = int(h * 0.2), int(w * 0.2)
             inner = bgr[m_y:max(m_y + 1, h - m_y), m_x:max(m_x + 1, w - m_x)]
             interp = cv2.INTER_LANCZOS4 if 128 > inner.shape[0] else cv2.INTER_AREA
             rgb = cv2.cvtColor(cv2.resize(inner, (128, 128), interpolation=interp), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
             logits = self.tight.run(None, {self.tight.get_inputs()[0].name: np.transpose(rgb, (2, 0, 1))[None, ...]})[0][0]
             out["tight_98"] = round(float(_softmax(logits)[0]), 4)
+        if self.resnet18 is not None:
+            # CelebA-Spoof ResNet-18: inner 64% (1.6x / 2.5x) -> 128x128 RGB [0..255] NHWC, probs[0] = P(live)
+            m_y, m_x = int(h * 0.18), int(w * 0.18)
+            inner = bgr[m_y:max(m_y + 1, h - m_y), m_x:max(m_x + 1, w - m_x)]
+            rgb = cv2.cvtColor(cv2.resize(inner, (128, 128), interpolation=cv2.INTER_LINEAR), cv2.COLOR_BGR2RGB).astype(np.float32)
+            probs = self.resnet18.run(None, {self.resnet18.get_inputs()[0].name: rgb[None, ...]})[0][0]
+            out["resnet18_celeba"] = round(float(probs[0]), 4)
         return out
 
 
@@ -137,7 +145,7 @@ async def _ollama_vlm(image_b64: str) -> tuple[bool, float, str]:
 @app.get("/health")
 def health():
     ens = get_ensemble()
-    loaded = [name for name, sess in (("wide_2.7x", ens.wide), ("tight_98", ens.tight)) if sess is not None]
+    loaded = [name for name, sess in (("wide_2.7x", ens.wide), ("tight_98", ens.tight), ("resnet18_celeba", ens.resnet18)) if sess is not None]
     return {"ok": bool(loaded) or bool(OLLAMA_URL), "models": loaded, "ollama": OLLAMA_MODEL if OLLAMA_URL else None,
             "providers": ens.providers}
 

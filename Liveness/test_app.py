@@ -16,9 +16,9 @@ def _sample_jpg_b64() -> str:
 def test_liveness_auth_validation_and_ensemble(monkeypatch):
     class FakeEns:
         providers = ["CPUExecutionProvider"]
-        wide, tight = object(), object()
+        wide, tight, resnet18 = object(), object(), object()
         def score_bgr(self, _bgr):
-            return {"wide_2.7x": 0.88, "tight_98": 0.22}
+            return {"wide_2.7x": 0.88, "tight_98": 0.82, "resnet18_celeba": 0.22}
 
     monkeypatch.setattr(liveness_app, "LIVENESS_TOKEN", "secret-tok")
     monkeypatch.setattr(liveness_app, "ENSEMBLE", FakeEns())
@@ -33,16 +33,16 @@ def test_liveness_auth_validation_and_ensemble(monkeypatch):
                     json={"attempt_id": "a1", "image": _sample_jpg_b64(), "local_score": 0.55})
     assert r.status_code == 200
     body = r.json()
-    # min(0.88, 0.22) = 0.22 < 0.5 -> spoof rejected
-    assert body["live"] is False and body["score"] == 0.22 and body["model"] == "wide_2.7x+tight_98"
+    # min(0.88, 0.82, 0.22) = 0.22 < 0.5 -> spoof rejected by ResNet-18 CelebA-Spoof
+    assert body["live"] is False and body["score"] == 0.22 and body["model"] == "wide_2.7x+tight_98+resnet18_celeba"
 
 
 def test_liveness_fail_secure_ensemble_and_vlm_veto(monkeypatch):
     class FakeEns:
         providers = ["CPUExecutionProvider"]
-        wide, tight = object(), object()
+        wide, tight, resnet18 = object(), object(), object()
         def score_bgr(self, _bgr):
-            return {"wide_2.7x": 0.90, "tight_98": 0.85}
+            return {"wide_2.7x": 0.90, "tight_98": 0.85, "resnet18_celeba": 0.88}
 
     # Case 1: ONNX thinks real, VLM spots phone -> fail-secure min() rejects spoof
     async def vlm_spoof(_img):

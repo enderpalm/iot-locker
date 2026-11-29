@@ -1,6 +1,18 @@
 services:
+  liveness:
+    image: ghcr.io/enderpalm/iot-locker-liveness:latest
+    build: .
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "0.0.0.0:${LIVENESS_PORT:-9000}:8090"
+
+  # Optional VLM sibling (enable with: docker compose --profile vlm up -d and set OLLAMA_URL=http://ollama:11434)
   ollama:
     image: ollama/ollama:latest
+    profiles: ["vlm"]
     restart: unless-stopped
     volumes:
       - ollama_data:/root/.ollama
@@ -22,22 +34,6 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
-
-  liveness:
-    image: ghcr.io/enderpalm/iot-locker-liveness:latest
-    build: .
-    restart: unless-stopped
-    depends_on:
-      ollama:
-        condition: service_healthy
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      OLLAMA_URL: "${OLLAMA_URL:-http://ollama:11434}"
-      OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen2.5vl:7b}"
-    ports:
-      - "0.0.0.0:${LIVENESS_PORT:-9000}:8090"
 
 volumes:
   ollama_data:

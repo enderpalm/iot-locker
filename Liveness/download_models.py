@@ -10,6 +10,9 @@ MODELS = {
     # Tight-context (1.5x, 128x128 RGB [0..1], class 0 = real) — 98.20% MiniFASNetV2-SE texture classifier
     "best_model_98.onnx":
         "https://github.com/facenox/face-antispoof-onnx/raw/main/models/best/98.20/best_model.onnx",
+    # CelebA-Spoof ResNet-18 (1.6x, 128x128 RGB [0..255] NHWC, probs[0] = P(live), EER threshold P(live)>=0.67)
+    "spoof_resnet18_s1.6_fp16.onnx":
+        "https://huggingface.co/haroonx02/face-antispoofing-resnet18/resolve/main/onnx/spoof_resnet18_s1.6_fp16.onnx",
 }
 
 
