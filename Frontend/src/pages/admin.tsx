@@ -320,7 +320,7 @@ const GUIDES: Record<string, string[]> = {
   node: ['Check the ESP32 has power.', 'Check its I2C wires to the Pi (SDA, SCL, ground).', 'Check the gateway is online: the node is reached only through it.', 'On the Pi, look for I2C read errors: journalctl -u vault-gateway.', 'Press the reset button on the ESP32.'],
   gateway: ['Check the Raspberry Pi has power and network.', 'Check the service: systemctl status vault-gateway.', 'Check its broker login and TLS certificate.', 'Restart it: sudo systemctl restart vault-gateway.'],
   camera: ['Check the camera ribbon cable at both ends.', 'Check that the camera is detected on the Pi.', 'Restart the gateway service.', 'Press Recheck.'],
-  liveness_service: ['Check the liveness service address in the gateway settings.', 'Check the Pi can reach it.', 'Until it answers, face pickup is refused for safety. The pickup link still works.'],
+  liveness_service: ['Open https://iot.enderpalm.com/health: it should say "ok": true.', 'If not, restart the Liveness container on its host (docker compose up -d).', 'Check LIVENESS_URL in the gateway settings points at the same host.', 'Until it answers, face pickup is refused for safety. The pickup link still works.'],
   discord_bot: ['Set DISCORD_BOT_TOKEN in the backend .env and restart the API.', 'Read the API log for "discord gateway dropped": a rejected token means the token was reset in the Developer Portal.', 'Check the API can reach discord.com.', 'Add the bot to your Discord server with the Embed Links permission.', 'Press Test Discord.'],
 }
 
