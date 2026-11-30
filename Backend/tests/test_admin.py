@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app.auth import ApiError
-from app.routes.admin import can_manage, can_set_role, health_status, parse_range
+from app.routes.admin import can_manage, can_set_role, health_status, liveness_health, parse_range
 
 
 def test_dashboard_range():
@@ -40,3 +40,11 @@ def test_health_status():
     assert health_status(True, now - timedelta(hours=1), now, None) == "ok"  # retained status, no heartbeat
     assert health_status(False, now, now) == "down"
     assert health_status(True, None, now) == "down"
+
+
+def test_liveness_health_reads_the_services_ok_flag():
+    body = {"ok": True, "models": ["wide_2.7x", "tight_98"], "ollama": None, "providers": ["CPUExecutionProvider"]}
+    assert liveness_health(body) == ("ok", {"models": "wide_2.7x, tight_98", "providers": "CPUExecutionProvider"})
+    assert liveness_health({"ok": False, "models": []})[0] == "down"   # no model loaded
+    assert liveness_health({"models": ["x"]})[0] == "down"              # missing ok = not ok
+    assert liveness_health(["ok"]) == ("down", {"error": "bad_response"})

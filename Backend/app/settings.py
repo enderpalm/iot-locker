@@ -22,6 +22,9 @@ DISCORD_ALERT_CHANNEL_ID = e("DISCORD_ALERT_CHANNEL_ID", "")  # security alerts 
 LOCKER_TZ = e("LOCKER_TZ", "Asia/Bangkok")   # any Postgres time zone name; used for the daily summary
 SUMMARY_HOUR = int(e("SUMMARY_HOUR", "21"))   # local hour of the daily summary in the log channel
 
+# The hosted liveness service's /health (Gateway branch, Liveness/). Empty = trust the Pi's report instead.
+LIVENESS_HEALTH_URL = e("LIVENESS_HEALTH_URL", "https://iot.enderpalm.com/health")
+
 MQTT_HOST = e("MQTT_HOST", "localhost")
 MQTT_PORT = int(e("MQTT_PORT", "1883"))
 MQTT_USER = e("MQTT_USER", "")

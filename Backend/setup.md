@@ -100,6 +100,7 @@ Fill in the rest with `nano .env` (Ctrl+O, Enter to save, Ctrl+X to leave):
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN` | From the Discord developer portal. Add `https://<DOMAIN>/api/auth/discord/callback` to the app's redirects. |
 | `SUPERADMIN_DISCORD_ID` | Your Discord user ID. **Required:** without it, nobody can sign in as an admin. |
 | `DISCORD_LOG_CHANNEL_ID`, `DISCORD_ALERT_CHANNEL_ID` | The channels the bot posts to. Test them later with the Health page's "Test Discord" button. |
+| `LIVENESS_HEALTH_URL` | Leave it out: it defaults to `https://iot.enderpalm.com/health`, the hosted liveness service the Health page checks. Set it empty to show the Pi's own report instead. |
 | `TTL_S`, `PRESENT_G`, `STABLE_S`, `STABLE_TOL_G` | Leave them commented out at first. Tune them once the real scales and doors are tested (section 13). |
 
 `.env` is gitignored, so never commit it or paste it anywhere. `DB_PASSWORD` is only used when the database is first created; changing it later doesn't change the existing database's password.

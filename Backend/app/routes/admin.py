@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 import asyncpg
+import httpx
 from fastapi import APIRouter, Depends, Path
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field, StringConstraints
@@ -430,6 +431,23 @@ NAMES = {"bridge": "Bridge", "node": "Sensor node", "gateway": "Gateway", "camer
          "liveness_service": "Liveness service"}
 
 
+def liveness_health(body) -> tuple[str, dict]:
+    """Status and card detail from the liveness service's /health body: {"ok", "models": [...], ...}."""
+    if not isinstance(body, dict):
+        return "down", {"error": "bad_response"}
+    detail = {k: ", ".join(map(str, v)) if isinstance(v, list) else v for k, v in body.items()
+              if k != "ok" and v is not None}
+    return ("ok" if body.get("ok") is True else "down"), detail
+
+
+async def probe_liveness() -> tuple[str, dict]:
+    try:
+        async with httpx.AsyncClient(timeout=3) as h:
+            return liveness_health((await h.get(settings.LIVENESS_HEALTH_URL)).raise_for_status().json())
+    except (httpx.HTTPError, ValueError) as err:
+        return "down", {"error": type(err).__name__}
+
+
 @router.get("/admin/health")
 async def health(_a: Admin):
     now = datetime.now(UTC)
@@ -445,6 +463,12 @@ async def health(_a: Admin):
                     "guide_id": "database"})
     gw = rows.get("gateway")
     for dev, name in NAMES.items():
+        if dev == "liveness_service" and settings.LIVENESS_HEALTH_URL:
+            # Hosted service: ask it directly. The Pi's own view (local model, cloud) is on the Gateway card.
+            s, detail = await probe_liveness()
+            out.append({"name": name, "status": s, "last_seen": now if s == "ok" else None, "detail": detail,
+                        "guide_id": dev})
+            continue
         r = rows.get(dev) or {"online": False, "last_seen": None, "detail": {}}
         # Only the bridge sends a heartbeat. Node and gateway publish a retained status with a last will,
         # so `online` is their truth; camera and liveness are reported by the gateway.
