@@ -86,9 +86,10 @@ def test_pir_confirm_filters_short_walkby_and_holds_once_present():
 
 
 def test_parse_tof_frame_rejects_weak_signal_and_bad_status():
-    mk = lambda st, sig_mcps, mm: struct.pack(">B5xHHH", st << 3, 600, int(sig_mcps * 128), mm)
+    mk = lambda st, sig_mcps, mm: struct.pack(">B5xHHH", st << 3, int(sig_mcps * 128), 16, mm)
     assert parse_tof_frame(mk(11, 2.5, 420), min_sig=0.5) == 420   # strong valid target
-    assert parse_tof_frame(mk(11, 0.14, 420), min_sig=0.5) is None # empty-air ambient noise spike
+    assert parse_tof_frame(mk(11, 0.14, 420), min_sig=0.5) is None # weak-signal spike when min_sig enabled
+    assert parse_tof_frame(mk(11, 0.14, 420), min_sig=0.0) == 420  # allowed when min_sig=0
     assert parse_tof_frame(mk(8, 2.5, 20), min_sig=0.5) is None    # phase fail
     assert parse_tof_frame(mk(11, 2.5, 8190), min_sig=0.5) is None # out of range
 

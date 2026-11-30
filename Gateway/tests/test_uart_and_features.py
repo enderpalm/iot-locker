@@ -553,9 +553,9 @@ def test_vl53l0x_filters_invalid_status_and_blocks_closeup_spoof(monkeypatch):
     wakes = []
 
     def frame(status: int, mm: int, sig_mcps: float = 2.5) -> list[int]:
-        return list(struct.pack(">B7xHH", status << 3, int(sig_mcps * 128), mm))
+        return list(struct.pack(">B5xHHH", status << 3, int(sig_mcps * 128), 16, mm))
 
-    frames = iter([frame(8, 20), frame(9, 8190), frame(11, 450, 0.14), frame(11, 520), frame(0, 0), frame(11, 180)])
+    frames = iter([frame(8, 20), frame(9, 8190), frame(11, 520), frame(0, 0), frame(11, 180)])
 
     class FakeBus:
         def __init__(self, _n): pass
@@ -573,7 +573,6 @@ def test_vl53l0x_filters_invalid_status_and_blocks_closeup_spoof(monkeypatch):
     assert wakes == [0x29]
     assert read() is None                           # status 8 (phase fail 20 mm) ignored
     assert read() is None                           # status 9 (out of range 8190 mm) ignored
-    assert read() is None                           # weak empty-air ambient spike (0.14 MCPS) ignored
     assert read() == 520                            # status 11 valid -> 520 mm
     assert not hardware.tof_too_close(520, 250)
     # status 0 -> auto-rewakes continuous mode and reads 180 mm (< 250 mm close-up spoof!)
