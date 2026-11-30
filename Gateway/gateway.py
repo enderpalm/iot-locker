@@ -295,7 +295,7 @@ class Gateway:
             self.matrix.show("denied" if match else "nomatch", hold_s=2.5)
         if final:
             self.attempt_no = 0
-        return final
+        return ok
 
     def health_status(self) -> dict:
         local_ok = inference.antispoof_ready() or inference.cloud_enabled()
