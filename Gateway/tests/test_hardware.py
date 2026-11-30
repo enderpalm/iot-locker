@@ -1,8 +1,8 @@
-import math
+import math, struct
 
 from hardware import (
     MOTION_ALERT_COOLDOWN_S, MOTION_CONFIRM_S, MOTION_WINDOW_S, TICK_S,
-    camera_should_wake, fill_light_should_be_on, focus_too_close, motion_alert_due, pir_update,
+    camera_should_wake, fill_light_should_be_on, focus_too_close, motion_alert_due, parse_tof_frame, pir_update,
 )
 
 
@@ -83,6 +83,14 @@ def test_pir_confirm_filters_short_walkby_and_holds_once_present():
     assert present
     present, high_s, last_seen = pir_update(False, 0.2, present, high_s, last_seen, 27.5, confirm_s=2.5, hold_s=5.0)
     assert not present
+
+
+def test_parse_tof_frame_rejects_weak_signal_and_bad_status():
+    mk = lambda st, sig_mcps, mm: struct.pack(">B5xHHH", st << 3, 600, int(sig_mcps * 128), mm)
+    assert parse_tof_frame(mk(11, 2.5, 420), min_sig=0.5) == 420   # strong valid target
+    assert parse_tof_frame(mk(11, 0.14, 420), min_sig=0.5) is None # empty-air ambient noise spike
+    assert parse_tof_frame(mk(8, 2.5, 20), min_sig=0.5) is None    # phase fail
+    assert parse_tof_frame(mk(11, 2.5, 8190), min_sig=0.5) is None # out of range
 
 
 

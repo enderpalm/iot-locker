@@ -508,8 +508,10 @@ async def sense_loop(gw: Gateway):
                         gw.dist_mm = d
                         if d is not None:
                             tof_hi = d <= hardware.TOF_PRESENT_MM
-                            tof_moving = tof_hi and (prev_dist is None or abs(d - prev_dist) > 30)
-                            prev_dist = d
+                            tof_moving = tof_hi and prev_dist is not None and abs(d - prev_dist) > 60
+                            prev_dist = d if tof_hi else None
+                        else:
+                            prev_dist = None
                     except OSError:
                         log.warning("VL53L0X read failed; retrying in 2 s")
                         tof_retry_at, gw.dist_mm = now + 2.0, None

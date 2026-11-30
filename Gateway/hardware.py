@@ -6,6 +6,7 @@ from pathlib import Path
 e = os.environ.get
 PIR_PIN, PIR_HOLD_S, PIR_CONFIRM_S = e("PIR_PIN", ""), float(e("PIR_HOLD_S", "5")), float(e("PIR_CONFIRM_S", "0"))
 TOF_I2C_ADDR, TOF_PRESENT_MM, TOF_MIN_MM = e("TOF_I2C_ADDR", ""), int(e("TOF_PRESENT_MM", "800")), int(e("TOF_MIN_MM", "250"))
+TOF_MIN_SIG = float(e("TOF_MIN_SIG", "0.5"))              # VL53L0X signal MCPS floor (filters empty-air ambient/phase spikes)
 LIGHT_I2C_ADDR, LIGHT_EVERY_S, LUX_DARK = e("LIGHT_I2C_ADDR", ""), float(e("LIGHT_EVERY_S", "5")), float(e("LUX_DARK", "50"))
 LIGHT_LED_PIN, LIGHT_LED_ACTIVE_HIGH = e("LIGHT_LED_PIN", ""), e("LIGHT_LED_ACTIVE_HIGH", "0") == "1"
 IMU_I2C_ADDR, IMU_BASELINE_FILE = e("IMU_I2C_ADDR", ""), Path(e("IMU_BASELINE_FILE", "imu_baseline.json"))
@@ -85,6 +86,14 @@ def focus_too_close(diopters: float | None, max_diopters: float = MAX_LENS_DIOPT
 def tof_too_close(dist_mm: int | None, min_mm: int = TOF_MIN_MM) -> bool:
     """True when VL53L0X reports subject closer than min_mm (blocks close-up full-frame phone replay)."""
     return min_mm > 0 and dist_mm is not None and dist_mm < min_mm
+
+
+def parse_tof_frame(raw: bytes, min_sig: float = TOF_MIN_SIG) -> int | None:
+    """Decode 12-byte VL53L0X 0x14 block; reject bad status, out-of-range, and weak-signal ambient noise."""
+    status = (raw[0] & 0x78) >> 3
+    sig_mcps = struct.unpack(">H", raw[8:10])[0] / 128.0
+    dist_mm = struct.unpack(">H", raw[10:12])[0]
+    return dist_mm if (status == 11 and 20 < dist_mm < 8000 and sig_mcps >= min_sig) else None
 
 
 def motion_alert_due(active: list[tuple[float, float]], now: float, lux: float | None,
@@ -350,10 +359,7 @@ def open_tof():
             if raw[0] == 0:
                 wake()                          # recover if VL53L0X reset to standby
                 raw = bytes(bus.read_i2c_block_data(addr, 0x14, 12))
-            status = (raw[0] & 0x78) >> 3
-            dist_mm = struct.unpack(">H", raw[10:12])[0]
-            # VL53L0X status 11 = RANGE_VALID; ignore status 8 (phase fail = 20 mm) and 9 (out of range = 8190 mm).
-            return dist_mm if (status == 11 and 20 < dist_mm < 8000) else None
+            return parse_tof_frame(raw)
         except OSError:
             awake[0] = False
             raise
