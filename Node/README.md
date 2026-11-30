@@ -21,6 +21,7 @@ checked against them by the tests below.
 | `platformio.ini` | PlatformIO build. The folder also opens directly in Arduino IDE. |
 | `wiring.md` | wiring the sensors, latches, LEDs and the Pi, one stage at a time, with a test after each (English). |
 | `setup.md` | the same bring-up in Thai, plus the rules the node enforces and troubleshooting. |
+| `circuit-brief.md` | what to draw for the full locker schematic (node, Pi, power), split into sheets. |
 | `tools/` | bring-up sketches for reed switches, all sensors, and the servos. Not shipped. |
 | `tests/test_codec.py` | the part's tests. No hardware needed. |
 | `pyproject.toml`, `uv.lock` | the dev tools (PlatformIO, pytest), installed into `.venv/` by `uv sync`. |

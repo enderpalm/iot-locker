@@ -9,6 +9,9 @@ The pin numbers here are the ones in `node_firmware/node_firmware.ino`,
 `tools/*/` and `setup.md` §1. If you ever change a pin, change it in the sketch
 first.
 
+To draw the schematic of the whole locker (this node, the Pi and the power),
+use [`circuit-brief.md`](circuit-brief.md).
+
 ## 0. Before you start
 
 ### Parts

@@ -37,6 +37,8 @@ These rules add to the root `CLAUDE.md`. Read `README.md` for the layout and
   alert code or shared timing, you are changing the contract: update
   `../protocol.md` and the Pi in the same change, per the root `CLAUDE.md`.
 - Keep the `README.md` "To be done" list current.
+- If you change a pin, update `wiring.md`, `setup.md` §1 and `circuit-brief.md`
+  with it.
 
 ## Open stubs
 Three `ponytail:` comments are in the sketch: the latch angles, slot 1's
