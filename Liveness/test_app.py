@@ -15,16 +15,19 @@ def _sample_jpg_b64() -> str:
 
 def test_liveness_auth_validation_and_ensemble(monkeypatch):
     class FakeEns:
-        providers = ["CPUExecutionProvider"]
-        wide, tight, resnet18 = object(), object(), object()
+        providers = ["CUDAExecutionProvider"]
+        wide = tight = resnet18 = deeppix = fourier = object()
         def score_bgr(self, _bgr):
-            return {"wide_2.7x": 0.88, "tight_98": 0.82, "resnet18_celeba": 0.22}
+            return {"wide_2.7x": 0.88, "tight_98": 0.82, "resnet18_celeba": 0.22,
+                    "deeppixbis": 0.14, "fourier_celeba": 0.91}
 
     monkeypatch.setattr(liveness_app, "LIVENESS_TOKEN", "secret-tok")
+    monkeypatch.setattr(liveness_app, "FUSION_MODE", "consensus")
     monkeypatch.setattr(liveness_app, "ENSEMBLE", FakeEns())
     client = TestClient(liveness_app.app)
 
-    assert client.get("/health").json()["ok"] is True
+    h = client.get("/health").json()
+    assert h["ok"] is True and len(h["models"]) == 5
     assert client.post("/api/gateway/liveness", json={"image": _sample_jpg_b64()}).status_code == 401
     assert client.post("/api/gateway/liveness", headers={"Authorization": "Bearer secret-tok"},
                        json={"image": "not-base64!!!"}).status_code == 422
@@ -33,14 +36,24 @@ def test_liveness_auth_validation_and_ensemble(monkeypatch):
                     json={"attempt_id": "a1", "image": _sample_jpg_b64(), "local_score": 0.55})
     assert r.status_code == 200
     body = r.json()
-    # min(0.88, 0.82, 0.22) = 0.22 < 0.5 -> spoof rejected by ResNet-18 CelebA-Spoof
-    assert body["live"] is False and body["score"] == 0.22 and body["model"] == "wide_2.7x+tight_98+resnet18_celeba"
+    # consensus (2nd lowest of 5): sorted = [0.14, 0.22, 0.82, 0.88, 0.91] -> 0.22 < 0.5 -> spoof rejected
+    assert body["live"] is False and body["score"] == 0.22
+
+    # 1 noisy model dipping while 4/5 agree live -> consensus passes (no single-model false reject)
+    class FakeEnsOneDip(FakeEns):
+        def score_bgr(self, _bgr):
+            return {"wide_2.7x": 0.92, "tight_98": 0.88, "resnet18_celeba": 0.94,
+                    "deeppixbis": 0.18, "fourier_celeba": 0.85}
+    monkeypatch.setattr(liveness_app, "ENSEMBLE", FakeEnsOneDip())
+    r_ok = client.post("/api/gateway/liveness", headers={"Authorization": "Bearer secret-tok"},
+                       json={"attempt_id": "a1b", "image": _sample_jpg_b64(), "local_score": 0.60})
+    assert r_ok.status_code == 200 and r_ok.json()["live"] is True and r_ok.json()["score"] == 0.85
 
 
 def test_liveness_fail_secure_ensemble_and_vlm_veto(monkeypatch):
     class FakeEns:
         providers = ["CPUExecutionProvider"]
-        wide, tight, resnet18 = object(), object(), object()
+        wide = tight = resnet18 = deeppix = fourier = object()
         def score_bgr(self, _bgr):
             return {"wide_2.7x": 0.90, "tight_98": 0.85, "resnet18_celeba": 0.88}
 

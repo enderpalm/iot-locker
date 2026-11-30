@@ -8,6 +8,13 @@ services:
         required: false
     ports:
       - "0.0.0.0:${LIVENESS_PORT:-9000}:8090"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
 
   # Optional VLM sibling (enable with: docker compose --profile vlm up -d and set OLLAMA_URL=http://ollama:11434)
   ollama:
