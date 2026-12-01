@@ -12,6 +12,7 @@ LIVENESS_TIMEOUT_S = float(e("LIVENESS_TIMEOUT_S", "5.0"))
 LIVE_PASS, LIVE_FAIL, SPOOF_REAL = float(e("LIVE_PASS", "0.8")), float(e("LIVE_FAIL", "0.3")), float(e("SPOOF_REAL", "0.5"))
 LIVE_FRAMES = max(1, int(e("LIVE_FRAMES", "3")))
 MATCH_THRESHOLD = float(e("MATCH_THRESHOLD", "0.363"))
+FPS_RESET_S = float(e("FPS_RESET_S", "2.0"))
 BRIGHT_MIN, SHARP_MIN = float(e("BRIGHT_MIN", "30")), float(e("SHARP_MIN", "25"))
 EMBEDDINGS_FILE, MODELS_DIR = Path(e("EMBEDDINGS_FILE", "embeddings.json")), Path(e("MODELS_DIR", "models"))
 MODEL_TAG = e("MODEL_TAG", "yunet-2023mar+sface-2021dec+minifas-1")
@@ -36,6 +37,14 @@ def decide(emb: list[float], waiting_ids: set[int], known: dict[int, list[list[f
             if (s := cosine(emb, k)) > score:
                 best, score = uid, s
     return best, round(score, 4), best is not None and score >= threshold, compared
+
+
+def frame_fps(fps: float | None, last_t: float | None, now: float) -> float | None:
+    """Smoothed frames/s of the face pipeline. None when unknown: first frame, or a gap > FPS_RESET_S."""
+    if last_t is None or now <= last_t or now - last_t > FPS_RESET_S:
+        return None
+    instant = 1 / (now - last_t)
+    return instant if fps is None else 0.7 * fps + 0.3 * instant
 
 
 def liveness_band(local_score: float | None, live_pass: float | None = None, live_fail: float | None = None) -> str:

@@ -145,7 +145,7 @@ These are the parcels waiting for pickup. The Pi compares faces **only** against
 ```json
 {"attempt_id": "6f1c1b3e-...", "attempt": 1, "compared": 2, "best_user_id": 7, "score": 0.52, "match": true,
  "liveness": {"result": "pass", "stage": "cloud", "score": 0.91, "local_score": 0.64, "latency_ms": 840},
- "final": true, "ts": "..."}
+ "final": true, "fps": 6.5, "latency_ms": 1210, "ts": "..."}
 ```
 | Field | Type | Meaning |
 |---|---|---|
@@ -161,6 +161,8 @@ These are the parcels waiting for pickup. The Pi compares faces **only** against
 | `liveness.frame_scores` | list[float] | Optional: per-frame local MiniFAS scores when `LIVE_FRAMES > 1` |
 | `liveness.latency_ms` | int | Time for the whole liveness step |
 | `final` | bool | The last attempt of this visit: either it passed, or this was attempt 3 |
+| `latency_ms` | int | Whole attempt, from the start of frame analysis to just before publishing (`liveness.latency_ms` is only the liveness step) |
+| `fps` | float (1 decimal) \| null | Frames/s the face pipeline analyzes while the camera is awake, smoothed (`0.7*old + 0.3*instant`). `null` when unknown: first frame, or a gap over `FPS_RESET_S` (2.0 s). |
 
 The bridge unlocks the inside door of the user's oldest stored parcel only when `match` is true, `liveness.result` is `"pass"`, and `best_user_id` has a stored parcel.
 
@@ -1059,6 +1061,7 @@ sequenceDiagram
 
 ## Changelog
 
+- 2026-12-01: locker/gateway/face gains top-level latency_ms (whole attempt) and fps (face pipeline frames/s, null when unknown).
 - 2026-11-26 (gateway-v0.5.14–v0.5.20, Node `c0a6f1a`): Live physical ESP32-S3 UART link on Pi 5 UART4 (`/dev/ttyAMA4`, `dtoverlay=uart4-pi5`), `SERVO (0x85)` live servo angle tuning + ESP32 NVS persistence (`"vault"`), pure-`smbus2` VL53L0X ToF presence & close-up spoof guard (`TOF_I2C_ADDR=0x29`, `TOF_PRESENT_MM`, `TOF_MIN_MM=250`), `PIR_CONFIRM_S` dwell filter, BH1750 auto-re-wake on Power-Down, Pi-side negative load-cell drift clamp (`max(0, w)`), and courier empty-drop reset to `free` instead of `fault` (`_drop_hold` 1.5 s window).
 - 2026-11-23 (gateway-v0.5.13): Local 2-scale MiniFAS ensemble on Pi (`best_model.onnx` 1.5× + `minifasnet_v2.onnx` 2.7×) + IMX708 `LensPosition` close-up spoof guard (`MAX_LENS_DIOPTERS=4.0`), standalone containerized `Liveness/` cloud service (`wide_2.7x+tight_98` + optional Ollama VLM), compact 64-bit hex MAX7219 animations (`matrix_frames.json`) with slot unlock/lock transitions & live 10 s (`PAUSE_S=10`) disappearing-lock countdown, optional PIR+lux dark fill-light relay (`LIGHT_LED_PIN`), accel-only MPU6050 wake/auto-recovery with baseline-relative shake & independent tilt/shake tamper edges, and dev-only shared-camera MJPEG debug stream (`DEV_CAM_PORT` in `dev.py`).
 - 2026-11-23: Passive multi-frame local liveness consensus (`LIVE_FRAMES=3`, optional `liveness.frame_scores`), wider 2.5× reflect-padded crop (`256×256`) for cloud liveness (§2.5.2, optional `reason` field), YuNet score threshold `0.65`, `SHARP_MIN=25` / `BRIGHT_MIN=30`, and Pi gateway split cleanly into `gateway.py` (all MQTT), `inference.py`, `node.py`, `hardware.py`, and `dev.py`.

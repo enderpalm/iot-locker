@@ -61,6 +61,7 @@ class Gateway:
         self.dist_mm: int | None = None
         self.capturing, self.camera_ok, self.cam_keep_open = False, False, False
         self.last_ai: dict = {"status": "idle", "latency_ms": 0}
+        self.fps, self.last_frame_t = None, None
 
     def set_fill_led(self, on: bool):
         if self.fill_led is None or on == self.fill_on:
@@ -233,6 +234,8 @@ class Gateway:
         if not self.waiting or time.monotonic() < self.paused_until or self.capturing:
             return
         t0 = time.monotonic()
+        self.fps = inference.frame_fps(self.fps, self.last_frame_t, t0)
+        self.last_frame_t = t0
         try:
             emb, live_score, crop_b64, hint = await asyncio.to_thread(inference.analyze, frame_b64)
         except NotImplementedError:
@@ -282,10 +285,12 @@ class Gateway:
             "best_user_id": best, "score": score, "live": live_score,
             "band": liveness.get("result", inference.liveness_band(live_score)),
             "latency_ms": int((time.monotonic() - t0) * 1000),
+            "fps": self.fps,
         }
         await self.pub(f"{T}/face", {"attempt_id": attempt_id, "attempt": self.attempt_no, "compared": compared,
                                      "best_user_id": best, "score": score, "match": match, "liveness": liveness,
-                                     "final": final})
+                                     "final": final, "fps": round(self.fps, 1) if self.fps is not None else None,
+                                     "latency_ms": self.last_ai["latency_ms"]})
         if liveness["result"] == "unavailable":
             await self.pub("locker/alert/liveness_unavailable",
                            {"type": "liveness_unavailable", "door": None, "detail": "liveness service unreachable"})

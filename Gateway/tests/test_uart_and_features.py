@@ -2,6 +2,8 @@ import asyncio
 import struct
 import time
 
+import pytest
+
 import dev
 import gateway
 import hardware
@@ -375,6 +377,14 @@ def test_multiframe_passive_liveness_consensus_blocks_lucky_spoof_frame(tmp_path
     assert faces[0]["liveness"]["result"] == "fail" and faces[0]["liveness"]["score"] == 0.54
     assert faces[0]["liveness"]["frame_scores"] == [0.97, 0.24, 0.54]
     assert faces[1]["liveness"]["result"] == "pass" and faces[1]["liveness"]["score"] == 0.72
+    assert all(isinstance(f["latency_ms"], int) and f["latency_ms"] >= 0 and "fps" in f for f in faces)
+
+
+def test_frame_fps_smoothing_and_reset():
+    assert inference.frame_fps(None, None, 10.0) is None
+    assert inference.frame_fps(5.0, 10.0, 12.5) is None
+    assert inference.frame_fps(None, 10.0, 10.2) == pytest.approx(5.0)
+    assert inference.frame_fps(5.0, 10.0, 10.1) == pytest.approx(6.5)
 
 
 def test_direct_gemini_liveness_parses_spoof_verdict(monkeypatch):
