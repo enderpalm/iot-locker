@@ -122,6 +122,16 @@ for rng in ("1h", "6h", "24h", "7d", "30d"):
     assert "face" in d and "face_stats" in d and "failed_face" not in d, d
 assert c.get("/admin/dashboard?range=1y", headers=admin).json()["error"]["code"] == "bad_range"
 assert c.get("/admin/dashboard", headers=alice).status_code == 403
+dbo = c.get("/admin/db", headers=admin).json()
+assert sorted(h["name"] for h in dbo["hypertables"]) == ["events", "face_attempts", "telemetry_doors", "telemetry_env",
+                                                         "telemetry_weight"], dbo
+assert [a["view_name"] for a in dbo["aggregates"]] == ["weight_1min"], dbo
+dbt = c.get("/admin/db/face_attempts?range=24h", headers=admin).json()
+assert "fps" in dbt["columns"] and dbt["table"] == "face_attempts", dbt
+assert c.get("/admin/db/users", headers=admin).status_code == 422
+assert c.get("/admin/db/events?range=1y", headers=admin).json()["error"]["code"] == "bad_range"
+assert c.get("/admin/db", headers=alice).status_code == 403
+assert c.get("/admin/db/events", headers=alice).status_code == 403
 users = {u["id"]: u for u in c.get("/admin/users", headers=admin).json()["items"]}
 assert users[6]["waiting_parcels"] == 1 and users[6]["overdue_count"] == 1, users[6]
 

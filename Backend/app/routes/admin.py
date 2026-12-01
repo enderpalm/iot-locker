@@ -172,6 +172,39 @@ async def dashboard(_a: Admin, range: str = "24h"):
     }
 
 
+# ---- TimescaleDB browser -----------------------------------------------------------
+HyperTable = Literal["events", "telemetry_weight", "telemetry_doors", "telemetry_env", "face_attempts"]
+
+
+@router.get("/admin/db")
+async def db_overview(_a: Admin):
+    rows = await db.fetch(
+        "SELECT h.hypertable_name AS name, h.num_chunks AS chunks, "
+        "hypertable_size(format('%I.%I', h.hypertable_schema, h.hypertable_name)::regclass) AS bytes, "
+        "approximate_row_count(format('%I.%I', h.hypertable_schema, h.hypertable_name)::regclass) AS rows, "
+        "(SELECT j.config->>'drop_after' FROM timescaledb_information.jobs j WHERE j.proc_name = 'policy_retention' "
+        "AND j.hypertable_schema = h.hypertable_schema AND j.hypertable_name = h.hypertable_name) AS retention "
+        "FROM timescaledb_information.hypertables h WHERE h.hypertable_schema = 'public' ORDER BY 1")
+    for r in rows:
+        # The name is interpolated only after it matches the allow-list above.
+        r["latest"] = await db.fetchval(f"SELECT max(ts) FROM {r['name']}") if r["name"] in HyperTable.__args__ else None
+    return {"hypertables": rows,
+            "aggregates": await db.fetch("SELECT view_name, materialized_only FROM "
+                                         "timescaledb_information.continuous_aggregates ORDER BY 1")}
+
+
+@router.get("/admin/db/{table}")
+async def db_rows(table: HyperTable, _a: Admin, range: str = "24h", limit: int = 100):
+    span, _b, _h = parse_range(range)
+    # table is safe to interpolate: the Literal rejects anything but a hypertable name.
+    sql = f"SELECT * FROM {table} WHERE ts > now() - $1::interval ORDER BY ts DESC LIMIT $2"
+    async with db.pool.acquire() as c:
+        st = await c.prepare(sql)   # the prepared statement knows the columns even when no row matches
+        rows = await st.fetch(span, max(1, min(limit, 500)))
+        return {"table": table, "range": range, "columns": [a.name for a in st.get_attributes()],
+                "rows": [dict(r) for r in rows]}
+
+
 @router.get("/admin/orders")
 async def list_orders(_a: Admin, status: str | None = None, user_id: int | None = None,
                       older_than_h: float | None = None, limit: int = 100):
