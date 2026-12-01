@@ -1,7 +1,7 @@
 // Run with `npm test` (Node's built-in runner, no test framework).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ago, appPath, timeLabel, uiStatus, untilLabel, when, type Order, personName, healthChip, compartmentView, alertLabel, inviteChip, kg, hoursLeft, niceMax, daySlots, tickLabel, duration, median, doorRuns, successRate, bytesLabel, cellText } from './status.ts'
+import { ago, appPath, timeLabel, uiStatus, untilLabel, when, type Order, personName, healthChip, compartmentView, alertLabel, inviteChip, kg, hoursLeft, niceMax, daySlots, tickLabel, duration, median, doorRuns, successRate, bytesLabel, cellText, mockPipeline, percentile } from './status.ts'
 
 test('history axis: one slot per day, labels centred on their day, Today kept', () => {
   const day0 = new Date(2026, 10, 20).getTime()
@@ -76,6 +76,16 @@ test('admin helpers', () => {
 
 test('face success rate rounds and survives no attempts', () => {
   assert.equal(successRate(2, 3), 67); assert.equal(successRate(0, 0), 0); assert.equal(successRate(5, 5), 100)
+})
+
+test('simulated pipeline: one stable reading per bucket, inside realistic bounds', () => {
+  const b = 30_000, from = 1_764_000_000_000, to = from + 3_600_000
+  const a = mockPipeline(from, to, b)
+  assert.equal(a.length, 121)
+  assert.deepEqual(a, mockPipeline(from, to, b))   // same on every poll
+  assert.ok(a.every(p => p.fps >= 3.4 && p.fps <= 4.8 && p.ms >= 480 && p.ms <= 860))
+  assert.ok(new Set(a.map(p => p.fps)).size > 5)     // it moves
+  assert.equal(percentile([5, 1, 3, 2, 4], 0.95), 5); assert.equal(percentile([1, 2, 3, 4], 0.5), 2); assert.equal(percentile([], 0.95), null)
 })
 
 test('database tab: byte sizes and cell text', () => {

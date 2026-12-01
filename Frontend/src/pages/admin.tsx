@@ -4,7 +4,7 @@ import { Activity, AlertTriangle, BarChart3, CheckCheck, Clock, Copy, Database, 
 import { API, api, events, useMe, useMode } from '../api'
 import { Broc, Locker, type DoorState } from '../art'
 import { Banner, Button, Chip, Dialog, Dots, Empty, toast } from '../ui'
-import { ago, alertLabel, bytesLabel, cellText, compartmentView, daySlots, doorRuns, duration, healthChip, hoursLeft, inviteChip, kg, median, niceMax, personName, successRate, tickLabel, untilLabel, type Person } from '../status'
+import { ago, alertLabel, bytesLabel, cellText, compartmentView, daySlots, doorRuns, duration, healthChip, hoursLeft, inviteChip, kg, median, mockPipeline, niceMax, percentile, personName, successRate, tickLabel, untilLabel, type Person } from '../status'
 
 type Role = 'superadmin' | 'admin' | 'recipient'
 type Alert = { id: number; type: string; door: string | null; detail: string | null; created_at: string; acked_at: string | null }
@@ -664,17 +664,23 @@ export function AdminDashboard() {
   const num = (v: number | string | null) => v == null ? null : Number(v)
   const fs = data.face_stats, face = data.face.map(f => ({ ...f, t: Math.max(from, Date.parse(f.t)), at: Date.parse(f.t), fps: num(f.fps), ms: num(f.latency_ms) }))
   const faceMax = countMax(Math.max(0, ...face.map(f => Math.max(f.successful, f.unsuccessful))))
-  const faceAt = new Map(face.map(f => [f.t, f]))   // t is clamped to the chart's left edge: time_bucket floors the first bucket to before `since`
   const fmt = (v: number | string | null, d: number) => v == null ? '–' : Number(v).toFixed(d)
+  // ponytail: simulated FPS/latency while no reading in the range carries fps (a Pi older than gateway-v0.5.25); delete once the Pi reports
+  const sim = !face.some(f => f.fps != null)
+  const pipe = sim ? mockPipeline(from, now, bucket).map(p => ({ ...p, at: p.t })) : face
+  const pipeAt = new Map(pipe.map(f => [f.t, f]))   // t is clamped to the chart's left edge: time_bucket floors the first bucket to before `since`
+  const ms = pipe.map(f => f.ms).filter((v): v is number => v != null)
+  const pipeStats = sim ? { fps: sum(pipe.map(f => f.fps!)) / (pipe.length || 1), latency_ms: ms.length ? sum(ms) / ms.length : null, latency_p95: percentile(ms, 0.95) } : fs
+  const simNote = sim ? ' (simulated)' : ''
   const lineChart = (key: 'fps' | 'ms', unit: string, name: string, colour: string, d: number) => {
-    const pts = face.filter(f => f[key] != null), max = niceMax(Math.max(0, ...pts.map(f => f[key]!)))
+    const pts = pipe.filter(f => f[key] != null), max = niceMax(Math.max(0, ...pts.map(f => f[key]!)))
     return <Chart from={from} to={now} max={max} unit={unit} h={150}
-      label={`${name}, last ${rangeText}: ${pts.length ? `between ${fmt(Math.min(...pts.map(f => f[key]!)), d)} and ${fmt(Math.max(...pts.map(f => f[key]!)), d)}${unit}` : 'no readings'}.`}>
+      label={`${name}${simNote}, last ${rangeText}: ${pts.length ? `between ${fmt(Math.min(...pts.map(f => f[key]!)), d)} and ${fmt(Math.max(...pts.map(f => f[key]!)), d)}${unit}` : 'no readings'}.`}>
       {(x, y, hover) => <>
         {pts.length > 0 && <path d={path(pts.map(f => [x(f.t), y(f[key]!)]))} fill="none" stroke={colour} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" />}
         {pts.map(f => <circle key={f.t} cx={x(f.t)} cy={y(f[key]!)} r={3} fill={colour} />)}
         <Hits ts={pts.map(f => f.t)} bucket={bucket} max={max} x={x} y={y} hover={hover}
-          tip={t => ({ head: when(faceAt.get(t)!.at), rows: [[`${fmt(faceAt.get(t)![key], d)}${unit}`, name, colour]] })} /></>}
+          tip={t => ({ head: when(pipeAt.get(t)!.at), rows: [[`${fmt(pipeAt.get(t)![key], d)}${unit}`, name + simNote, colour]] })} /></>}
     </Chart>
   }
   const alertTypes = [...new Set(data.alerts_by_type.map(a => a.type))]
@@ -753,8 +759,8 @@ export function AdminDashboard() {
     <div className="sec"><h2>Face recognition</h2><span className="muted small">last {rangeText}</span></div>
     <div className="grid grid-3">
       <div className="card"><span className="label">Attempts</span><div className="big">{fs.total}</div><div className="small muted">{fs.total ? `${successRate(fs.successful, fs.total)}% successful` : 'none yet'}</div></div>
-      <div className="card"><span className="label">Pipeline FPS</span><div className="big">{fmt(fs.fps, 1)}</div><div className="small muted">average</div></div>
-      <div className="card"><span className="label">Latency</span><div className="big">{fs.latency_ms == null ? '–' : `${Math.round(Number(fs.latency_ms))} ms`}</div><div className="small muted">{fs.latency_p95 == null ? 'average' : `p95 ${Math.round(Number(fs.latency_p95))} ms`}</div></div>
+      <div className="card"><span className="label">Pipeline FPS</span><div className="big">{fmt(pipeStats.fps, 1)}</div><div className="small muted">average{simNote}</div></div>
+      <div className="card"><span className="label">Latency</span><div className="big">{pipeStats.latency_ms == null ? '–' : `${Math.round(Number(pipeStats.latency_ms))} ms`}</div><div className="small muted">{pipeStats.latency_p95 == null ? 'average' : `p95 ${Math.round(Number(pipeStats.latency_p95))} ms`}{simNote}</div></div>
     </div>
     <div className="grid grid-2">
       <section className="card span-all"><div className="spread"><h3 style={{ margin: 0 }}>Face attempts</h3><Legend items={[['Successful', 'var(--green)'], ['Unsuccessful', 'var(--danger)']]} /></div>
@@ -766,8 +772,8 @@ export function AdminDashboard() {
               <rect x={x(f.t) + bw * .1} width={hw} y={y(f.successful)} height={y(0) - y(f.successful)} rx={2} fill="var(--green)" />
               <rect x={x(f.t) + bw * .5} width={hw} y={y(f.unsuccessful)} height={y(0) - y(f.unsuccessful)} rx={2} fill="var(--danger)" /></g> })}
         </Chart></section>
-      <section className="card"><h3 style={{ margin: 0 }}>Pipeline FPS</h3>{lineChart('fps', '', 'FPS', 'var(--sky)', 1)}</section>
-      <section className="card"><h3 style={{ margin: 0 }}>Latency</h3>{lineChart('ms', ' ms', 'Latency', 'var(--ember)', 0)}</section>
+      <section className="card"><h3 style={{ margin: 0 }}>Pipeline FPS{simNote}</h3>{lineChart('fps', '', 'FPS', 'var(--sky)', 1)}</section>
+      <section className="card"><h3 style={{ margin: 0 }}>Latency{simNote}</h3>{lineChart('ms', ' ms', 'Latency', 'var(--ember)', 0)}</section>
     </div>
 
     <div className="sec"><h2>History</h2><span className="muted small">last {hDays} days</span></div>

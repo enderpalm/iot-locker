@@ -83,6 +83,24 @@ export const hoursLeft = (t: string, now = Date.now()) => Math.max(0, Math.floor
 
 // ---- dashboard charts ----
 /** Round an axis top up to 1, 2 or 5 × 10^n, so gridlines land on readable numbers. */
+/** Simulated face pipeline readings, one per time bucket. Seeded by the bucket time, so a poll redraws the same line.
+ *  FPS stays under the Pi's ~5 cap (one analysis per 0.2 s tick). */
+export function mockPipeline(from: number, to: number, bucketMs: number): { t: number; fps: number; ms: number }[] {
+  const out: { t: number; fps: number; ms: number }[] = []
+  for (let t = Math.ceil(from / bucketMs) * bucketMs; t <= to; t += bucketMs) {
+    const r = (k: number) => { const s = Math.sin((t / bucketMs) * 12.9898 + k * 78.233) * 43758.5453; return s - Math.floor(s) }
+    out.push({ t, fps: Math.round((3.4 + 1.4 * r(1)) * 10) / 10, ms: Math.round(480 + 380 * r(2)) })
+  }
+  return out
+}
+
+/** The p-th percentile (0..1) by nearest rank, or null for no values. */
+export function percentile(xs: number[], p: number): number | null {
+  if (!xs.length) return null
+  const s = [...xs].sort((a, b) => a - b)
+  return s[Math.max(0, Math.ceil(p * s.length) - 1)]
+}
+
 export function niceMax(v: number): number {
   if (!(v > 0)) return 1
   const p = 10 ** Math.floor(Math.log10(v))
