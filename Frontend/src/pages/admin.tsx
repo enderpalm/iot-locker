@@ -4,7 +4,7 @@ import { Activity, AlertTriangle, BarChart3, CheckCheck, Clock, Copy, Eraser, La
 import { API, api, events, useMe, useMode } from '../api'
 import { Broc, Locker, type DoorState } from '../art'
 import { Banner, Button, Chip, Dialog, Dots, Empty, toast } from '../ui'
-import { ago, alertLabel, compartmentView, daySlots, doorRuns, duration, healthChip, hoursLeft, inviteChip, kg, median, niceMax, personName, tickLabel, untilLabel, type Person } from '../status'
+import { ago, alertLabel, compartmentView, daySlots, doorRuns, duration, healthChip, hoursLeft, inviteChip, kg, median, niceMax, personName, successRate, tickLabel, untilLabel, type Person } from '../status'
 
 type Role = 'superadmin' | 'admin' | 'recipient'
 type Alert = { id: number; type: string; door: string | null; detail: string | null; created_at: string; acked_at: string | null }
@@ -549,7 +549,8 @@ type Dash = {
   parcels_per_day: { day: string; parcels: number }[]
   pickup_wait: { ts: string; method: string; wait_minutes: number }[]
   pickup_method: { method: string; pickups: number }[]
-  failed_face: { day: string; failed: number }[]
+  face: { t: string; successful: number; unsuccessful: number; fps: number | null; latency_ms: number | null }[]
+  face_stats: { total: number; successful: number; fps: number | null; latency_ms: number | null; latency_p95: number | null }
   history_days: number
   alerts_by_type: { day: string; type: string; alerts: number }[]
 }
@@ -658,7 +659,23 @@ export function AdminDashboard() {
   const weightMax = niceMax(Math.max(0, ...data.weight.map(w => w.grams)))
   const lux = data.env.filter(r => r.lux != null), luxMax = niceMax(Math.max(0, ...lux.map(r => r.lux!)))
   const waitMax = countMax(Math.max(0, ...waits) / 60)
-  const failed = sum(data.failed_face.map(f => f.failed))
+  // ponytail: numeric aggregates may arrive as strings; one Number() here, and a gap is simply skipped (the line joins its neighbours)
+  const num = (v: number | string | null) => v == null ? null : Number(v)
+  const fs = data.face_stats, face = data.face.map(f => ({ ...f, t: Date.parse(f.t), fps: num(f.fps), ms: num(f.latency_ms) }))
+  const faceMax = countMax(Math.max(0, ...face.map(f => Math.max(f.successful, f.unsuccessful))))
+  const faceAt = new Map(face.map(f => [f.t, f]))
+  const fmt = (v: number | string | null, d: number) => v == null ? '–' : Number(v).toFixed(d)
+  const lineChart = (key: 'fps' | 'ms', unit: string, name: string, colour: string, d: number) => {
+    const pts = face.filter(f => f[key] != null), max = niceMax(Math.max(0, ...pts.map(f => f[key]!)))
+    return <Chart from={from} to={now} max={max} unit={unit} h={150}
+      label={`${name}, last ${rangeText}: ${pts.length ? `between ${fmt(Math.min(...pts.map(f => f[key]!)), d)} and ${fmt(Math.max(...pts.map(f => f[key]!)), d)}${unit}` : 'no readings'}.`}>
+      {(x, y, hover) => <>
+        {pts.length > 0 && <path d={path(pts.map(f => [x(f.t), y(f[key]!)]))} fill="none" stroke={colour} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" />}
+        {pts.map(f => <circle key={f.t} cx={x(f.t)} cy={y(f[key]!)} r={3} fill={colour} />)}
+        <Hits ts={pts.map(f => f.t)} bucket={bucket} max={max} x={x} y={y} hover={hover}
+          tip={t => ({ head: when(t), rows: [[`${fmt(faceAt.get(t)![key], d)}${unit}`, name, colour]] })} /></>}
+    </Chart>
+  }
   const alertTypes = [...new Set(data.alerts_by_type.map(a => a.type))]
   const weightAt = new Map<number, Record<number, number>>()
   for (const w of data.weight) { const t = Date.parse(w.t); weightAt.set(t, { ...weightAt.get(t), [w.compartment]: w.grams }) }
@@ -732,6 +749,26 @@ export function AdminDashboard() {
         ))}</ul>}</section>
     </div>
 
+    <div className="sec"><h2>Face recognition</h2><span className="muted small">last {rangeText}</span></div>
+    <div className="grid grid-3">
+      <div className="card"><span className="label">Attempts</span><div className="big">{fs.total}</div><div className="small muted">{fs.total ? `${successRate(fs.successful, fs.total)}% successful` : 'none yet'}</div></div>
+      <div className="card"><span className="label">Pipeline FPS</span><div className="big">{fmt(fs.fps, 1)}</div><div className="small muted">average</div></div>
+      <div className="card"><span className="label">Latency</span><div className="big">{fs.latency_ms == null ? '–' : `${Math.round(Number(fs.latency_ms))} ms`}</div><div className="small muted">{fs.latency_p95 == null ? 'average' : `p95 ${Math.round(Number(fs.latency_p95))} ms`}</div></div>
+    </div>
+    <div className="grid grid-2">
+      <section className="card span-all"><div className="spread"><h3 style={{ margin: 0 }}>Face attempts</h3><Legend items={[['Successful', 'var(--green)'], ['Unsuccessful', 'var(--danger)']]} /></div>
+        <Chart from={from} to={now} max={faceMax} w={1000} h={200}
+          label={`Face attempts, last ${rangeText}: ${fs.successful} successful, ${fs.total - fs.successful} unsuccessful.`}>
+          {(x, y, hover) => face.map(f => { const bw = Math.max(4, x(f.t + bucket) - x(f.t)), hw = bw * .4
+            return <g key={f.t} className="bar" {...hover({ head: when(f.t), rows: [[String(f.successful), 'Successful', 'var(--green)'], [String(f.unsuccessful), 'Unsuccessful', 'var(--danger)']] })}>
+              <rect className="hit" x={x(f.t)} width={bw} y={y(faceMax)} height={y(0) - y(faceMax)} />
+              <rect x={x(f.t) + bw * .1} width={hw} y={y(f.successful)} height={y(0) - y(f.successful)} rx={2} fill="var(--green)" />
+              <rect x={x(f.t) + bw * .5} width={hw} y={y(f.unsuccessful)} height={y(0) - y(f.unsuccessful)} rx={2} fill="var(--danger)" /></g> })}
+        </Chart></section>
+      <section className="card"><h3 style={{ margin: 0 }}>Pipeline FPS</h3>{lineChart('fps', '', 'FPS', 'var(--sky)', 1)}</section>
+      <section className="card"><h3 style={{ margin: 0 }}>Latency</h3>{lineChart('ms', ' ms', 'Latency', 'var(--ember)', 0)}</section>
+    </div>
+
     <div className="sec"><h2>History</h2><span className="muted small">last {hDays} days</span></div>
     <div className="grid grid-3">
       <div className="card"><span className="label">Parcels</span><div className="big">{parcels}</div><div className="small muted">about {Math.round(parcels / hDays * 10) / 10} a day</div></div>
@@ -757,8 +794,6 @@ export function AdminDashboard() {
             <div key={m}><Legend items={[[l, c]]} /><div className="big" style={{ fontSize: '1.6rem', marginTop: 4 }}>{pct(m)}%</div>
               <div className="small muted">{data.pickup_method.find(p => p.method === m)?.pickups ?? 0} pickups</div></div>))}</div>
         </>}</section>
-      <section className="card"><h3 style={{ margin: 0 }}>Failed face attempts per day</h3>
-        <DayBars day0={hFrom} n={hDays} days={byDay(data.failed_face, f => [f.failed, 'var(--danger)', 'Failed attempts'])} label={`${failed} failed face attempts in the last ${hDays} days.`} /></section>
       <section className="card span-all"><div className="spread"><h3 style={{ margin: 0 }}>Alerts by type</h3><Legend items={alertTypes.map(t => [alertLabel(t), ALERT_COLOUR[t] ?? 'var(--muted)'])} /></div>
         <DayBars w={1000} day0={hFrom} n={hDays} days={byDay(data.alerts_by_type, a => [a.alerts, ALERT_COLOUR[a.type] ?? 'var(--muted)', alertLabel(a.type)])}
           label={alertTypes.length ? `Alerts in the last ${hDays} days: ${alertTypes.map(t => `${alertLabel(t)} ${sum(data.alerts_by_type.filter(a => a.type === t).map(a => a.alerts))}`).join(', ')}.` : `No alerts in the last ${hDays} days.`} /></section>

@@ -1,7 +1,7 @@
 // Run with `npm test` (Node's built-in runner, no test framework).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ago, appPath, timeLabel, uiStatus, untilLabel, when, type Order, personName, healthChip, compartmentView, alertLabel, inviteChip, kg, hoursLeft, niceMax, daySlots, tickLabel, duration, median, doorRuns } from './status.ts'
+import { ago, appPath, timeLabel, uiStatus, untilLabel, when, type Order, personName, healthChip, compartmentView, alertLabel, inviteChip, kg, hoursLeft, niceMax, daySlots, tickLabel, duration, median, doorRuns, successRate } from './status.ts'
 
 test('history axis: one slot per day, labels centred on their day, Today kept', () => {
   const day0 = new Date(2026, 10, 20).getTime()
@@ -72,4 +72,8 @@ test('admin helpers', () => {
   assert.equal(inviteChip('open'), 'pending'); assert.equal(inviteChip('used'), 'used')
   assert.equal(kg(842), '0.84 kg'); assert.equal(kg(null), 'no reading'); assert.equal(kg(-3.2), '0.00 kg')
   assert.equal(hoursLeft('2026-11-08T12:00:00Z', Date.parse('2026-11-08T00:30:00Z')), 11); assert.equal(hoursLeft('2026-11-08T00:00:00Z', Date.parse('2026-11-08T05:00:00Z')), 0)
+})
+
+test('face success rate rounds and survives no attempts', () => {
+  assert.equal(successRate(2, 3), 67); assert.equal(successRate(0, 0), 0); assert.equal(successRate(5, 5), 100)
 })

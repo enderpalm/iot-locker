@@ -147,3 +147,6 @@ export function appPath(link: string | null): string | null {
   if (!link) return null
   try { const u = new URL(link, 'http://local'); return u.pathname + u.search } catch { return null }
 }
+
+/** Whole-number success rate in percent; 0 when there were no attempts. */
+export const successRate = (ok: number, total: number) => total ? Math.round(100 * ok / total) : 0
