@@ -125,6 +125,7 @@ assert c.get("/admin/dashboard", headers=alice).status_code == 403
 dbo = c.get("/admin/db", headers=admin).json()
 assert sorted(h["name"] for h in dbo["hypertables"]) == ["events", "face_attempts", "telemetry_doors", "telemetry_env",
                                                          "telemetry_weight"], dbo
+assert next(h for h in dbo["hypertables"] if h["name"] == "events")["rows"] > 0, dbo
 assert [a["view_name"] for a in dbo["aggregates"]] == ["weight_1min"], dbo
 dbt = c.get("/admin/db/face_attempts?range=24h", headers=admin).json()
 assert "fps" in dbt["columns"] and dbt["table"] == "face_attempts", dbt

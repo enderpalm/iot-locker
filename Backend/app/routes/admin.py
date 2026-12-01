@@ -181,13 +181,14 @@ async def db_overview(_a: Admin):
     rows = await db.fetch(
         "SELECT h.hypertable_name AS name, h.num_chunks AS chunks, "
         "hypertable_size(format('%I.%I', h.hypertable_schema, h.hypertable_name)::regclass) AS bytes, "
-        "approximate_row_count(format('%I.%I', h.hypertable_schema, h.hypertable_name)::regclass) AS rows, "
         "(SELECT j.config->>'drop_after' FROM timescaledb_information.jobs j WHERE j.proc_name = 'policy_retention' "
         "AND j.hypertable_schema = h.hypertable_schema AND j.hypertable_name = h.hypertable_name) AS retention "
         "FROM timescaledb_information.hypertables h WHERE h.hypertable_schema = 'public' ORDER BY 1")
     for r in rows:
         # The name is interpolated only after it matches the allow-list above.
-        r["latest"] = await db.fetchval(f"SELECT max(ts) FROM {r['name']}") if r["name"] in HyperTable.__args__ else None
+        # ponytail: exact count(*); switch to approximate_row_count if tables grow past ~millions
+        r.update(await db.fetchrow(f"SELECT max(ts) AS latest, count(*)::int AS rows FROM {r['name']}")
+                 if r["name"] in HyperTable.__args__ else {"latest": None, "rows": None})
     return {"hypertables": rows,
             "aggregates": await db.fetch("SELECT view_name, materialized_only FROM "
                                          "timescaledb_information.continuous_aggregates ORDER BY 1")}
