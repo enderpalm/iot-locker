@@ -162,7 +162,7 @@ These are the parcels waiting for pickup. The Pi compares faces **only** against
 | `liveness.latency_ms` | int | Time for the whole liveness step |
 | `final` | bool | The last attempt of this visit: either it passed, or this was attempt 3 |
 | `latency_ms` | int | Whole attempt, from the start of frame analysis to just before publishing (`liveness.latency_ms` is only the liveness step) |
-| `fps` | float (1 decimal) \| null | Frames/s the face pipeline analyzes while the camera is awake, smoothed (`0.7*old + 0.3*instant`). `null` when unknown: first frame, or a gap over `FPS_RESET_S` (2.0 s). |
+| `fps` | float (1 decimal) \| null | Frames/s the face pipeline analyzes while the camera is awake, smoothed (`0.7*old + 0.3*instant`). `null` when unknown: first frame, or a gap over `FPS_RESET_S` (2.0 s). Capped by the hardware loop tick (`TICK_S` = 0.2 s, one analysis per tick), so at most about 5. |
 
 The bridge unlocks the inside door of the user's oldest stored parcel only when `match` is true, `liveness.result` is `"pass"`, and `best_user_id` has a stored parcel.
 
@@ -489,6 +489,7 @@ The MAX7219 matrix (compact 64-bit hex frames in `matrix_frames.json`) and optio
 | `LIVE_PASS`, `LIVE_FAIL`, `LIVE_FRAMES` | 0.8 (0.95 w/ cloud), 0.3, 3 | Pi: local 2-scale liveness band and passive consensus frame count |
 | `BRIGHT_MIN`, `SHARP_MIN`, `MAX_LENS_DIOPTERS` | 30, 25, 4.0 D (~25 cm) | Pi: face ROI quality & IMX708 close-up spoof distance guard |
 | `LIVENESS_TIMEOUT_S` | 5 s | Pi: cloud liveness call |
+| `FPS_RESET_S` | 2.0 s | Pi: `fps` resets to null after this gap between frames |
 | `CLOUD_LIVE_THRESHOLD` | 0.5 | `Liveness/` service / API |
 | `MAX_ATTEMPTS`, `PAUSE_S` | 3, 10 s | Pi: lockout after 3 failed face attempts (with disappearing-lock countdown) |
 

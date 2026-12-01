@@ -113,6 +113,7 @@ Edit with `nano .env`, then `sudo systemctl restart vault-gateway`. Pins are BCM
 | `SPOOF_REAL` | `0.5` | Minimum local P(real) required during Pi-camera enrollment (`capture`) |
 | `LIVENESS_URL`, `LIVENESS_TOKEN` | empty | Cloud fallback endpoint (`POST /api/gateway/liveness`) and bearer token for uncertain local scores. If empty, uncertain scores count as `fail`. |
 | `LIVENESS_TIMEOUT_S` | `5` | Timeout in seconds for the cloud liveness call |
+| `FPS_RESET_S` | `2.0` | Gap in seconds after which the published `fps` resets to null |
 | `MODELS_DIR`, `MODEL_TAG` | `models`, `yunet-2023mar+sface-2021dec+minifas-1` | Folder for ONNX models and version tag stored in `embeddings.json` |
 | `PIR_PIN`, `PIR_HOLD_S`, `PIR_CONFIRM_S` | empty, `5`, `0` | PIR digital input (BCM GPIO, active high), hold time after going low (s), and continuous dwell filter before waking (`0.4` s for ToF, `2.5` s for fixed PIR) |
 | `TOF_I2C_ADDR`, `TOF_PRESENT_MM`, `TOF_MIN_MM` | empty, `800`, `250` | VL53L0X I2C ToF distance sensor (`0x29`): presence range (mm) and close-up phone spoof floor (`< TOF_MIN_MM` rejects with `"move back"`; `0` = off) |
@@ -157,7 +158,7 @@ Ask the VM person to run `watch_all` (`Backend/mqtt.md` §5), then test each top
 - **`enroll/cmd` (`fetch`, `capture`, `delete`, `imu_calibrate`):**
   - Failure path: `as_bridge -t locker/gateway/enroll/cmd -m '{"request_id": "t1", "cmd": "fetch", "user_id": 999, "url": "https://example.com/nothing"}'` → Pi answers `enroll/progress` with `"state": "failed", "reason": "fetch_failed"`.
   - Offline delete: stop `vault-gateway`, send `{"request_id": "t2", "cmd": "delete", "user_id": 999}` with `as_bridge -q 1`, start `vault-gateway` → `journalctl -u vault-gateway` logs `deleted embeddings for 999`.
-- **`face` and `feedback`:** `as_gateway -t locker/gateway/face -m '{"attempt_id": "6f1c1b3e-0000-4000-8000-000000000001", "attempt": 1, "compared": 1, "best_user_id": 7, "score": 0.42, "match": false, "liveness": {"result": "skipped"}, "final": false}'` → stored in `face_attempts`.
+- **`face` and `feedback`:** `as_gateway -t locker/gateway/face -m '{"attempt_id": "6f1c1b3e-0000-4000-8000-000000000001", "attempt": 1, "compared": 1, "best_user_id": 7, "score": 0.42, "match": false, "liveness": {"result": "skipped"}, "final": false}'` (the Pi also adds top-level `fps`, face pipeline frames/s with 1 decimal or null, and `latency_ms`, the whole attempt; `liveness.latency_ms` is the liveness step only) → stored in `face_attempts`.
 - **`locker/node/*` (ESP32 UART relay):** set `NODE_SERIAL_PORT=fake` in `.env` (or plug in the ESP32 and set `/dev/ttyUSB0`) and restart. `watch_all 'locker/node/#'` shows `locker/node/status` online and 1 Hz `locker/node/telemetry`.
 
 ## 7. Troubleshooting
