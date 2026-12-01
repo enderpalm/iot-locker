@@ -661,9 +661,9 @@ export function AdminDashboard() {
   const waitMax = countMax(Math.max(0, ...waits) / 60)
   // ponytail: numeric aggregates may arrive as strings; one Number() here, and a gap is simply skipped (the line joins its neighbours)
   const num = (v: number | string | null) => v == null ? null : Number(v)
-  const fs = data.face_stats, face = data.face.map(f => ({ ...f, t: Date.parse(f.t), fps: num(f.fps), ms: num(f.latency_ms) }))
+  const fs = data.face_stats, face = data.face.map(f => ({ ...f, t: Math.max(from, Date.parse(f.t)), at: Date.parse(f.t), fps: num(f.fps), ms: num(f.latency_ms) }))
   const faceMax = countMax(Math.max(0, ...face.map(f => Math.max(f.successful, f.unsuccessful))))
-  const faceAt = new Map(face.map(f => [f.t, f]))
+  const faceAt = new Map(face.map(f => [f.t, f]))   // t is clamped to the chart's left edge: time_bucket floors the first bucket to before `since`
   const fmt = (v: number | string | null, d: number) => v == null ? '–' : Number(v).toFixed(d)
   const lineChart = (key: 'fps' | 'ms', unit: string, name: string, colour: string, d: number) => {
     const pts = face.filter(f => f[key] != null), max = niceMax(Math.max(0, ...pts.map(f => f[key]!)))
@@ -673,7 +673,7 @@ export function AdminDashboard() {
         {pts.length > 0 && <path d={path(pts.map(f => [x(f.t), y(f[key]!)]))} fill="none" stroke={colour} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" />}
         {pts.map(f => <circle key={f.t} cx={x(f.t)} cy={y(f[key]!)} r={3} fill={colour} />)}
         <Hits ts={pts.map(f => f.t)} bucket={bucket} max={max} x={x} y={y} hover={hover}
-          tip={t => ({ head: when(t), rows: [[`${fmt(faceAt.get(t)![key], d)}${unit}`, name, colour]] })} /></>}
+          tip={t => ({ head: when(faceAt.get(t)!.at), rows: [[`${fmt(faceAt.get(t)![key], d)}${unit}`, name, colour]] })} /></>}
     </Chart>
   }
   const alertTypes = [...new Set(data.alerts_by_type.map(a => a.type))]
@@ -759,8 +759,8 @@ export function AdminDashboard() {
       <section className="card span-all"><div className="spread"><h3 style={{ margin: 0 }}>Face attempts</h3><Legend items={[['Successful', 'var(--green)'], ['Unsuccessful', 'var(--danger)']]} /></div>
         <Chart from={from} to={now} max={faceMax} w={1000} h={200}
           label={`Face attempts, last ${rangeText}: ${fs.successful} successful, ${fs.total - fs.successful} unsuccessful.`}>
-          {(x, y, hover) => face.map(f => { const bw = Math.max(4, x(f.t + bucket) - x(f.t)), hw = bw * .4
-            return <g key={f.t} className="bar" {...hover({ head: when(f.t), rows: [[String(f.successful), 'Successful', 'var(--green)'], [String(f.unsuccessful), 'Unsuccessful', 'var(--danger)']] })}>
+          {(x, y, hover) => face.map(f => { const bw = Math.max(4, x(Math.min(now, f.at + bucket)) - x(f.t)), hw = bw * .4
+            return <g key={f.t} className="bar" {...hover({ head: when(f.at), rows: [[String(f.successful), 'Successful', 'var(--green)'], [String(f.unsuccessful), 'Unsuccessful', 'var(--danger)']] })}>
               <rect className="hit" x={x(f.t)} width={bw} y={y(faceMax)} height={y(0) - y(faceMax)} />
               <rect x={x(f.t) + bw * .1} width={hw} y={y(f.successful)} height={y(0) - y(f.successful)} rx={2} fill="var(--green)" />
               <rect x={x(f.t) + bw * .5} width={hw} y={y(f.unsuccessful)} height={y(0) - y(f.unsuccessful)} rx={2} fill="var(--danger)" /></g> })}
