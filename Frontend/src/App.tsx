@@ -8,7 +8,7 @@ import { ago, appPath } from './status'
 import { BrocCorner, Landing, Login, NotFound, StateScreen, StyleGuide } from './pages/public'
 import { Drop, DropProgress } from './pages/courier'
 import { Invite, NewOrder, Notifications, Orders, Pickup, Settings, type Note } from './pages/recipient'
-import { AdminAlerts, AdminDashboard, AdminHealth, AdminInvites, AdminLayout, AdminMaintenance, AdminOverdue, AdminOverview, AdminUsers } from './pages/admin'
+import { AdminAlerts, AdminDashboard, AdminDatabase, AdminHealth, AdminInvites, AdminLayout, AdminMaintenance, AdminOverdue, AdminOverview, AdminUsers } from './pages/admin'
 
 function BellMenu() {
   const [open, setOpen] = useState(false)
@@ -112,6 +112,7 @@ export default function App() {
           <Route path="/admin" element={<AdminOnly />}>
             <Route index element={<AdminOverview />} />
             <Route path="dashboard" element={<AdminDashboard />} />
+            <Route path="database" element={<AdminDatabase />} />
             <Route path="users" element={<AdminUsers />} />
             <Route path="overdue" element={<AdminOverdue />} />
             <Route path="health" element={<AdminHealth />} />

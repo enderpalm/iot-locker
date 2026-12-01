@@ -1,7 +1,7 @@
 // Run with `npm test` (Node's built-in runner, no test framework).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ago, appPath, timeLabel, uiStatus, untilLabel, when, type Order, personName, healthChip, compartmentView, alertLabel, inviteChip, kg, hoursLeft, niceMax, daySlots, tickLabel, duration, median, doorRuns, successRate } from './status.ts'
+import { ago, appPath, timeLabel, uiStatus, untilLabel, when, type Order, personName, healthChip, compartmentView, alertLabel, inviteChip, kg, hoursLeft, niceMax, daySlots, tickLabel, duration, median, doorRuns, successRate, bytesLabel, cellText } from './status.ts'
 
 test('history axis: one slot per day, labels centred on their day, Today kept', () => {
   const day0 = new Date(2026, 10, 20).getTime()
@@ -76,4 +76,11 @@ test('admin helpers', () => {
 
 test('face success rate rounds and survives no attempts', () => {
   assert.equal(successRate(2, 3), 67); assert.equal(successRate(0, 0), 0); assert.equal(successRate(5, 5), 100)
+})
+
+test('database tab: byte sizes and cell text', () => {
+  assert.deepEqual([0, 512, 98304, 1536, 5 * 1048576, 3 * 2 ** 30].map(bytesLabel), ['0 B', '512 B', '96 KB', '1.5 KB', '5 MB', '3 GB'])
+  const d = new Date(2026, 11, 1, 11, 57, 24)
+  assert.equal(cellText(d.toISOString()), '2026-12-01 11:57:24')
+  assert.deepEqual([null, true, 3.5, 'abc', { a: 1 }].map(cellText), ['–', 'true', '3.5', 'abc', '{"a":1}'])
 })

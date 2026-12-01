@@ -150,3 +150,21 @@ export function appPath(link: string | null): string | null {
 
 /** Whole-number success rate in percent; 0 when there were no attempts. */
 export const successRate = (ok: number, total: number) => total ? Math.round(100 * ok / total) : 0
+
+/** "98304" -> "96 KB". */
+export function bytesLabel(n: number): string {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++ }
+  return `${i && n < 10 ? n.toFixed(1).replace(/\.0$/, '') : Math.round(n)} ${u[i]}`
+}
+
+/** One table cell as text: null "–", timestamps "2026-12-01 11:57:24" (local), objects as compact JSON. */
+export function cellText(v: unknown): string {
+  if (v == null) return '–'
+  if (typeof v === 'object') return JSON.stringify(v)
+  if (typeof v === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d:\d\d)$/.test(v)) {
+    const d = new Date(v)
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  }
+  return String(v)
+}

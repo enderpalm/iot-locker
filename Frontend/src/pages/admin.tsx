@@ -1,10 +1,10 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent as PEvent, type ReactNode } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
-import { Activity, AlertTriangle, BarChart3, CheckCheck, Clock, Copy, Eraser, LayoutGrid, Link2, Lock, LockOpen, MessageSquare, Package, RefreshCw, ScanFace, Users, Wrench } from 'lucide-react'
+import { Activity, AlertTriangle, BarChart3, CheckCheck, Clock, Copy, Database, Eraser, LayoutGrid, Link2, Lock, LockOpen, MessageSquare, Package, RefreshCw, ScanFace, Users, Wrench } from 'lucide-react'
 import { API, api, events, useMe, useMode } from '../api'
 import { Broc, Locker, type DoorState } from '../art'
 import { Banner, Button, Chip, Dialog, Dots, Empty, toast } from '../ui'
-import { ago, alertLabel, compartmentView, daySlots, doorRuns, duration, healthChip, hoursLeft, inviteChip, kg, median, niceMax, personName, successRate, tickLabel, untilLabel, type Person } from '../status'
+import { ago, alertLabel, bytesLabel, cellText, compartmentView, daySlots, doorRuns, duration, healthChip, hoursLeft, inviteChip, kg, median, niceMax, personName, successRate, tickLabel, untilLabel, type Person } from '../status'
 
 type Role = 'superadmin' | 'admin' | 'recipient'
 type Alert = { id: number; type: string; door: string | null; detail: string | null; created_at: string; acked_at: string | null }
@@ -24,7 +24,7 @@ function useLive<T>(path: string, on: string[] = []) {
 const Loading = ({ err }: { err: string | null }) => err ? <Banner tone="danger">{err}</Banner> : <p className="muted" aria-live="polite">Loading…</p>
 
 const SIDE: [string, string, typeof Users][] = [
-  ['/admin', 'Overview', LayoutGrid], ['/admin/dashboard', 'Dashboard', BarChart3], ['/admin/users', 'Users', Users], ['/admin/overdue', 'Overdue', Clock],
+  ['/admin', 'Overview', LayoutGrid], ['/admin/dashboard', 'Dashboard', BarChart3], ['/admin/database', 'Database', Database], ['/admin/users', 'Users', Users], ['/admin/overdue', 'Overdue', Clock],
   ['/admin/alerts', 'Alerts', AlertTriangle], ['/admin/maintenance', 'Maintenance', Wrench], ['/admin/invites', 'Invites', Link2], ['/admin/health', 'Health', Activity],
 ]
 export function AdminLayout() {
@@ -798,5 +798,46 @@ export function AdminDashboard() {
         <DayBars w={1000} day0={hFrom} n={hDays} days={byDay(data.alerts_by_type, a => [a.alerts, ALERT_COLOUR[a.type] ?? 'var(--muted)', alertLabel(a.type)])}
           label={alertTypes.length ? `Alerts in the last ${hDays} days: ${alertTypes.map(t => `${alertLabel(t)} ${sum(data.alerts_by_type.filter(a => a.type === t).map(a => a.alerts))}`).join(', ')}.` : `No alerts in the last ${hDays} days.`} /></section>
     </div>
+  </>
+}
+
+type DbTable = { name: string; chunks: number; bytes: number; rows: number; retention: string | null; latest: string | null }
+type DbRows = { columns: string[]; rows: Record<string, unknown>[] }
+
+export function AdminDatabase() {
+  const [range, setRange] = useState('24h'), [table, setTable] = useState('face_attempts')
+  const info = useLive<{ hypertables: DbTable[]; aggregates: { view_name: string }[] }>('/admin/db')
+  const rows = useLive<DbRows>(`/admin/db/${table}?range=${range}&limit=100`)
+  const reloadInfo = info.reload, reloadRows = rows.reload
+  useEffect(() => { const t = setInterval(() => { reloadInfo(); reloadRows() }, 30000); return () => clearInterval(t) }, [reloadInfo, reloadRows])   // not pushed: poll
+  if (!info.data) return <Loading err={info.err} />
+  // ponytail: switching table/range keeps the previous rows on screen until the reply lands; fine for a 100-row admin view
+  const r = rows.data
+  return <>
+    <div className="spread">
+      <div><h1 style={{ fontSize: '2.4rem', margin: 0 }}>TimescaleDB</h1><p className="muted" style={{ margin: '6px 0 0' }}>The hypertables behind the dashboard, newest rows first.</p></div>
+      <div className="tabs" role="group" aria-label="Time range">{RANGES.map(([k, l]) => <button key={k} aria-pressed={range === k} onClick={() => setRange(k)}>{l}</button>)}</div>
+    </div>
+    {info.err && <Banner tone="danger">{info.err}</Banner>}
+    <div className="grid" role="group" aria-label="Hypertable" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))' }}>
+      {info.data.hypertables.map(h => <button key={h.name} className="card flat link" aria-pressed={table === h.name} onClick={() => setTable(h.name)}
+        style={{ textAlign: 'left', font: 'inherit', cursor: 'pointer', ...(table === h.name ? { borderColor: 'var(--fire)', background: 'var(--fire-soft)' } : {}) }}>
+        <b>{h.name}</b>
+        <div className="muted">~{h.rows.toLocaleString()} rows · {bytesLabel(h.bytes)} · {h.chunks} chunk{h.chunks === 1 ? '' : 's'}</div>
+        <div className="muted">Keeps {h.retention ?? 'forever'} · {h.latest ? `latest ${ago(h.latest)}` : 'no rows yet'}</div>
+      </button>)}
+    </div>
+    {info.data.aggregates.length > 0 && <p className="muted">Continuous aggregates: {info.data.aggregates.map(a => a.view_name).join(', ')}</p>}
+    <section className="card flat" aria-live="polite">
+      <h2 style={{ marginTop: 0 }}>{table}</h2>
+      {rows.err && <Banner tone="danger">{rows.err}</Banner>}
+      {!r ? (!rows.err && <p className="muted">Loading…</p>) : r.rows.length === 0 ? <p className="muted">No rows in the last {RANGES.find(x => x[0] === range)![1]}.</p> :
+        <div className="table-wrap" tabIndex={0} role="region" aria-label={`${table} rows`}>
+          <table>
+            <thead><tr>{r.columns.map(c => <th key={c} scope="col">{c}</th>)}</tr></thead>
+            <tbody>{r.rows.map((row, i) => <tr key={i}>{r.columns.map(c => <td key={c}>{cellText(row[c])}</td>)}</tr>)}</tbody>
+          </table>
+        </div>}
+    </section>
   </>
 }
