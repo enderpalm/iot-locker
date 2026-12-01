@@ -1,7 +1,7 @@
 // Run with `npm test` (Node's built-in runner, no test framework).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ago, appPath, timeLabel, uiStatus, untilLabel, when, type Order, personName, healthChip, compartmentView, alertLabel, inviteChip, kg, hoursLeft, niceMax, daySlots, tickLabel, duration, median, doorRuns, successRate, bytesLabel, cellText, mockPipeline, percentile } from './status.ts'
+import { ago, appPath, timeLabel, uiStatus, untilLabel, when, type Order, personName, healthChip, compartmentView, alertLabel, inviteChip, kg, hoursLeft, niceMax, daySlots, tickLabel, duration, median, doorRuns, successRate, bytesLabel, cellText, mockPipeline, percentile, faceSplit } from './status.ts'
 
 test('history axis: one slot per day, labels centred on their day, Today kept', () => {
   const day0 = new Date(2026, 10, 20).getTime()
@@ -86,6 +86,16 @@ test('simulated pipeline: one stable reading per bucket, inside realistic bounds
   assert.ok(a.every(p => p.fps >= 3.4 && p.fps <= 4.8 && p.ms >= 480 && p.ms <= 860))
   assert.ok(new Set(a.map(p => p.fps)).size > 5)     // it moves
   assert.equal(percentile([5, 1, 3, 2, 4], 0.95), 5); assert.equal(percentile([1, 2, 3, 4], 0.5), 2); assert.equal(percentile([], 0.95), null)
+})
+
+test('face pie: success, no match, liveness fail with average scores', () => {
+  const r = (match: boolean, liveness_result: string, score: number | null, liveness_score: number | null) => ({ match, liveness_result, score, liveness_score })
+  const [ok, miss, live] = faceSplit([r(true, 'pass', 0.8, 0.9), r(true, 'pass', 0.6, 0.7), r(false, 'skipped', 0.2, null),
+    r(true, 'fail', 0.5, 0.1), r(true, 'unavailable', 0.7, null)])
+  assert.equal(ok.n, 2); assert.ok(Math.abs(ok.score! - 0.7) < 1e-9); assert.ok(Math.abs(ok.liveness! - 0.8) < 1e-9)
+  assert.deepEqual(miss, { n: 1, score: 0.2, liveness: null })
+  assert.equal(live.n, 2); assert.ok(Math.abs(live.score! - 0.6) < 1e-9); assert.equal(live.liveness, 0.1)
+  assert.deepEqual(faceSplit([]), [0, 1, 2].map(() => ({ n: 0, score: null, liveness: null })))
 })
 
 test('database tab: byte sizes and cell text', () => {

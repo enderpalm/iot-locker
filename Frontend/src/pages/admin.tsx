@@ -4,7 +4,7 @@ import { Activity, AlertTriangle, BarChart3, CheckCheck, Clock, Copy, Database, 
 import { API, api, events, useMe, useMode } from '../api'
 import { Broc, Locker, type DoorState } from '../art'
 import { Banner, Button, Chip, Dialog, Dots, Empty, toast } from '../ui'
-import { ago, alertLabel, bytesLabel, cellText, compartmentView, daySlots, doorRuns, duration, healthChip, hoursLeft, inviteChip, kg, median, mockPipeline, niceMax, percentile, personName, successRate, tickLabel, untilLabel, type Person } from '../status'
+import { ago, alertLabel, bytesLabel, cellText, compartmentView, daySlots, doorRuns, duration, healthChip, hoursLeft, inviteChip, kg, median, mockPipeline, niceMax, percentile, personName, successRate, tickLabel, untilLabel, faceSplit, type FaceRow, type Person } from '../status'
 
 type Role = 'superadmin' | 'admin' | 'recipient'
 type Alert = { id: number; type: string; door: string | null; detail: string | null; created_at: string; acked_at: string | null }
@@ -565,6 +565,8 @@ const ALERT_COLOUR: Record<string, string> = {
   face_failures: 'var(--sky)', bad_codes: 'var(--sky-deep)', no_weight: 'var(--green)', liveness_unavailable: 'var(--ember-deep)',
   after_hours_motion: 'var(--danger-deep)',
 }
+const FACE_PARTS: [string, string][] = [['Successful', 'var(--green)'], ['No match', 'var(--danger)'], ['Liveness fail', 'var(--ember)']]   // faceSplit order
+const faceScore = (v: number | null) => v == null ? '–' : v.toFixed(2)
 const DAY = 864e5
 const countMax = (m: number) => Math.max(4, Math.ceil(m / 4) * 4)   // quarters stay whole numbers
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
@@ -649,7 +651,10 @@ function byDay<T extends { day: string }>(rows: T[], stack: (r: T) => [number, s
 export function AdminDashboard() {
   const [range, setRange] = useState('24h')
   const { data, err, reload } = useLive<Dash>(`/admin/dashboard?range=${range}`, ['compartment', 'order', 'alert', 'alert_acked', 'wiped'])
-  useEffect(() => { const t = setInterval(reload, 30000); return () => clearInterval(t) }, [reload])   // telemetry is not pushed: poll like Grafana did
+  // ponytail: the pie reads raw rows from the Database tab's endpoint, which returns at most 500; a backend aggregate if attempts outgrow that
+  const faceRows = useLive<{ rows: FaceRow[] }>(`/admin/db/face_attempts?range=${range}&limit=500`, ['order', 'alert', 'wiped'])
+  const reloadFace = faceRows.reload
+  useEffect(() => { const t = setInterval(() => { reload(); reloadFace() }, 30000); return () => clearInterval(t) }, [reload, reloadFace])   // telemetry is not pushed: poll like Grafana did
   if (!data) return <Loading err={err} />
   const now = Date.now(), from = Date.parse(data.since), hFrom = Date.parse(data.history_since), bucket = data.bucket_s * 1000
   const hDays = data.history_days, slots = daySlots(hFrom, hDays, 500), rangeText = RANGES.find(r => r[0] === range)![1]
@@ -772,6 +777,25 @@ export function AdminDashboard() {
               <rect x={x(f.t) + bw * .1} width={hw} y={y(f.successful)} height={y(0) - y(f.successful)} rx={2} fill="var(--green)" />
               <rect x={x(f.t) + bw * .5} width={hw} y={y(f.unsuccessful)} height={y(0) - y(f.unsuccessful)} rx={2} fill="var(--danger)" /></g> })}
         </Chart></section>
+      <section className="card span-all"><div className="spread"><h3 style={{ margin: 0 }}>Face attempt outcomes</h3><Legend items={FACE_PARTS} /></div>
+        {!faceRows.data ? <Loading err={faceRows.err} /> : (() => {
+          const rows = faceRows.data.rows, parts = faceSplit(rows), n = rows.length
+          const pct = (k: number) => Math.round(100 * parts[k].n / n)
+          if (!n) return <p className="muted">No face attempts in the last {rangeText}.</p>
+          let at = 0
+          return <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 28, marginTop: 14 }}>
+            <TipHost>{hover => <svg viewBox="0 0 100 100" width={180} height={180} role="img"
+              aria-label={`Face attempt outcomes, ${n === 500 ? 'latest 500 attempts' : `last ${rangeText}`}: ${FACE_PARTS.map(([l], k) => `${l.toLowerCase()} ${parts[k].n}`).join(', ')}.`}>
+              {/* A pie from three dashed circles: radius 25 with a 50-wide stroke fills the disc; pathLength 100 makes the dashes percentages. */}
+              <g transform="rotate(-90 50 50)">{FACE_PARTS.map(([l, c], k) => { const p = 100 * parts[k].n / n, off = at; at += p
+                return p > 0 && <circle key={l} cx={50} cy={50} r={25} fill="none" stroke={c} strokeWidth={50} pathLength={100} strokeDasharray={`${p} ${100 - p}`} strokeDashoffset={-off}
+                  {...hover({ head: l, rows: [[String(parts[k].n), `attempts (${pct(k)}%)`, c], [faceScore(parts[k].score), 'average match score'], [faceScore(parts[k].liveness), 'average liveness score']] })} /> })}</g>
+            </svg>}</TipHost>
+            <div className="grid grid-3" style={{ flex: 1, minWidth: 240 }}>{FACE_PARTS.map(([l, c], k) => (
+              <div key={l}><Legend items={[[l, c]]} /><div className="big" style={{ fontSize: '1.6rem', marginTop: 4 }}>{parts[k].n} <span className="small muted">{pct(k)}%</span></div>
+                <div className="small muted">match {faceScore(parts[k].score)} · liveness {faceScore(parts[k].liveness)}</div></div>))}</div>
+          </div>
+        })()}</section>
       <section className="card"><h3 style={{ margin: 0 }}>Pipeline FPS{simNote}</h3>{lineChart('fps', '', 'FPS', 'var(--sky)', 1)}</section>
       <section className="card"><h3 style={{ margin: 0 }}>Latency{simNote}</h3>{lineChart('ms', ' ms', 'Latency', 'var(--ember)', 0)}</section>
     </div>

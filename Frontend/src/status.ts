@@ -169,6 +169,17 @@ export function appPath(link: string | null): string | null {
 /** Whole-number success rate in percent; 0 when there were no attempts. */
 export const successRate = (ok: number, total: number) => total ? Math.round(100 * ok / total) : 0
 
+export type FaceRow = { match: boolean; liveness_result: string; score: number | null; liveness_score: number | null }
+/** Face attempts split for the pie, in order: success (match + liveness pass), no match, liveness fail.
+ *  Each part carries its count and its average match and liveness scores (null when no attempt had one). */
+export function faceSplit(rows: FaceRow[]) {
+  const avg = (xs: (number | null)[]) => { const v = xs.filter(x => x != null).map(Number); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null }
+  // ponytail: a match whose liveness was 'unavailable' or 'skipped' counts as a liveness fail; split it out if that case matters
+  const kind = (r: FaceRow) => !r.match ? 1 : r.liveness_result === 'pass' ? 0 : 2
+  return [0, 1, 2].map(k => { const rs = rows.filter(r => kind(r) === k)
+    return { n: rs.length, score: avg(rs.map(r => r.score)), liveness: avg(rs.map(r => r.liveness_score)) } })
+}
+
 /** "98304" -> "96 KB". */
 export function bytesLabel(n: number): string {
   const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0
