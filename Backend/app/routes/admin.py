@@ -117,6 +117,10 @@ def parse_range(r: str) -> tuple[timedelta, timedelta, timedelta]:
     return span, bucket, max(span, timedelta(days=7))
 
 
+# One success rule for every face query: a match with passing liveness.
+FACE_OK = "match AND liveness_result = 'pass'"
+
+
 @router.get("/admin/dashboard")
 async def dashboard(_a: Admin, range: str = "24h"):
     """The Grafana panels (grafana/dashboards/vault.json) as one JSON object, raw telemetry bucketed."""
@@ -155,9 +159,14 @@ async def dashboard(_a: Admin, range: str = "24h"):
                                "ORDER BY 1 DESC LIMIT 1000", day0),
         "pickup_method": await q("SELECT collected_method AS method, count(*)::int AS pickups FROM orders "
                                  "WHERE collected_at >= $1 GROUP BY 1 ORDER BY 1", day0),
-        "failed_face": await q("SELECT date_trunc('day', ts, $1) AS day, count(*) AS failed FROM face_attempts "
-                               "WHERE ts >= $2 AND NOT (match AND liveness_result = 'pass') GROUP BY 1 ORDER BY 1",
-                               tz, day0),
+        "face": await q(f"SELECT time_bucket($2::interval, ts) AS t, count(*) FILTER (WHERE {FACE_OK})::int AS successful, "
+                        f"count(*) FILTER (WHERE NOT ({FACE_OK}))::int AS unsuccessful, avg(fps) AS fps, "
+                        "avg(latency_ms) AS latency_ms FROM face_attempts WHERE ts > now() - $1::interval "
+                        "GROUP BY 1 ORDER BY 1", span, b),
+        "face_stats": await db.fetchrow(
+            f"SELECT count(*)::int AS total, (count(*) FILTER (WHERE {FACE_OK}))::int AS successful, avg(fps) AS fps, "
+            "avg(latency_ms) AS latency_ms, percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) AS latency_p95 "
+            "FROM face_attempts WHERE ts > now() - $1::interval", span),
         "alerts_by_type": await q("SELECT date_trunc('day', created_at, $1) AS day, type, count(*) AS alerts FROM alerts "
                                   "WHERE created_at >= $2 GROUP BY 1, 2 ORDER BY 1", tz, day0),
     }

@@ -150,7 +150,8 @@ async def set_scenario(name: str):
         for n in (1, 2, 3):
             await bus.publish("locker/gateway/face", {"attempt_id": str(uuid.uuid4()), "attempt": n, "compared": 1,
                                                       "best_user_id": None, "score": 0.31, "match": False,
-                                                      "liveness": {"result": "skipped"}, "final": n == 3})
+                                                      "liveness": {"result": "skipped"}, "final": n == 3,
+                                                      "fps": 4.8, "latency_ms": 260})
         await bus.publish("locker/alert/face_failures", {"type": "face_failures", "door": None,
                                                          "detail": "3 failed attempts, use the link"})
         return {"face_attempts": 3}
@@ -162,7 +163,7 @@ async def set_scenario(name: str):
         SCENARIO = "drop_ok"   # a leftover pickup_parcel_left / interlock_refused would hijack the door playback
         await bus.publish("locker/gateway/face", {
             "attempt_id": str(uuid.uuid4()), "attempt": 1, "compared": 1, "best_user_id": o["user_id"],
-            "score": 0.82, "match": True, "final": True,
+            "score": 0.82, "match": True, "final": True, "fps": 4.8, "latency_ms": 910,
             "liveness": {"result": "pass" if ok else "fail", "score": 0.91 if ok else 0.2, "latency_ms": 640}})
         return {"face_attempt": "pass" if ok else "fail"}
     if name in ("enroll_phone_failed", "enroll_pi_failed", "enroll_pi_ok"):

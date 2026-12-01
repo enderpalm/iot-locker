@@ -518,9 +518,10 @@ async def on_face(_topic, m):
         return   # QoS 1 duplicate of an attempt already being handled
     lv = m.get("liveness") or {}
     await db.execute("INSERT INTO face_attempts (ts, attempt_id, attempt_no, compared, score, match, "
-                     "liveness_result, liveness_score, latency_ms) VALUES (now(),$1,$2,$3,$4,$5,$6,$7,$8)",
+                     "liveness_result, liveness_score, latency_ms, fps) VALUES (now(),$1,$2,$3,$4,$5,$6,$7,$8,$9)",
                      uuid.UUID(m["attempt_id"]), m.get("attempt", 1), m.get("compared", 0), m.get("score"),
-                     bool(m.get("match")), lv.get("result", "skipped"), lv.get("score"), lv.get("latency_ms"))
+                     bool(m.get("match")), lv.get("result", "skipped"), lv.get("score"),
+                     m.get("latency_ms", lv.get("latency_ms")), m.get("fps"))   # older Pis send neither top-level field
     if not face_unlock_ok(m):
         return
     o = await db.fetchrow("SELECT id, user_id, compartment FROM orders WHERE user_id = $1 AND status = 'stored' "

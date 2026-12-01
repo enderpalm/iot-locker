@@ -62,11 +62,12 @@ SELECT date_trunc('minute', now()) - interval '24 hours' + m * interval '1 minut
 FROM generate_series(0, 1440) m;
 
 -- About 60 face attempts over 7 days: mostly match + pass, some fail, a few unavailable.
-INSERT INTO face_attempts (ts, attempt_id, attempt_no, compared, score, match, liveness_result, liveness_score, latency_ms)
-SELECT ts, gen_random_uuid(), 1 + floor(random() * 3)::int, 99, random(),
+INSERT INTO face_attempts (ts, attempt_id, attempt_no, compared, score, match, liveness_result, liveness_score, latency_ms, fps)
+SELECT ts, gen_random_uuid(), 1 + floor(random() * 3)::int, 99,
+       CASE WHEN u < 0.75 OR (u >= 0.93 AND u < 0.97) THEN 0.363 + random() * 0.6 ELSE random() * 0.36 END,
        CASE WHEN u < 0.75 THEN true WHEN u < 0.85 THEN false WHEN u < 0.93 THEN false WHEN u < 0.97 THEN true ELSE false END,
        CASE WHEN u < 0.85 THEN 'pass' WHEN u < 0.97 THEN 'fail' ELSE 'unavailable' END,
-       random(), 200 + floor(random() * 700)::int
+       random(), 200 + floor(random() * 700)::int, round((3.5 + random() * 3)::numeric, 1)
 FROM (SELECT now() - random() * interval '7 days' AS ts, random() AS u FROM generate_series(1, 60)) f;
 
 -- About 15 alerts over 7 days, about 70% acknowledged.

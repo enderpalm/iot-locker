@@ -240,7 +240,8 @@ CREATE TABLE face_attempts (
     match            boolean NOT NULL,
     liveness_result  text NOT NULL CHECK (liveness_result IN ('pass', 'fail', 'unavailable', 'skipped')),
     liveness_score   real,
-    latency_ms       integer,
+    latency_ms       integer,                                 -- whole attempt on the Pi (detect + embed + match + liveness)
+    fps              real,                                    -- face pipeline frames/s, null when unknown
     order_id         bigint                                   -- set when the attempt unlocked a parcel
 );
 CREATE INDEX face_attempts_idx ON face_attempts (ts DESC);
@@ -287,11 +288,12 @@ SELECT date_trunc('day', collected_at) AS day, collected_method AS method, count
 FROM orders WHERE collected_at IS NOT NULL
 GROUP BY 1, 2;
 
--- A failed attempt is anything that did not end as a match with passing liveness.
-CREATE VIEW v_failed_face_attempts AS
-SELECT date_trunc('day', ts) AS day, count(*) AS failed
-FROM face_attempts WHERE NOT (match AND liveness_result = 'pass')
-GROUP BY 1;
+-- Successful = match with passing liveness; anything else is unsuccessful.
+CREATE VIEW v_face_attempts_per_day AS
+SELECT date_trunc('day', ts) AS day,
+       count(*) FILTER (WHERE match AND liveness_result = 'pass')     AS successful,
+       count(*) FILTER (WHERE NOT (match AND liveness_result = 'pass')) AS unsuccessful
+FROM face_attempts GROUP BY 1;
 
 CREATE VIEW v_alerts_by_type AS
 SELECT date_trunc('day', created_at) AS day, type, count(*) AS alerts
@@ -340,7 +342,7 @@ $$;
 -- Set the password at deploy time: ALTER ROLE grafana_ro LOGIN PASSWORD '...';
 -- ---------------------------------------------------------------------------
 CREATE ROLE grafana_ro NOLOGIN;
-GRANT SELECT ON v_parcels_per_day, v_pickup_wait, v_pickup_method, v_failed_face_attempts,
+GRANT SELECT ON v_parcels_per_day, v_pickup_wait, v_pickup_method, v_face_attempts_per_day,
                 v_alerts_by_type, v_locker_now,
                 telemetry_weight, telemetry_doors, telemetry_env, face_attempts, alerts
     TO grafana_ro;

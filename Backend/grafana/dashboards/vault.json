@@ -470,8 +470,8 @@
     },
     {
       "id": 11,
-      "title": "Failed face attempts per day",
-      "type": "timeseries",
+      "title": "Face attempts",
+      "type": "barchart",
       "datasource": {
         "type": "postgres",
         "uid": "vault-pg"
@@ -489,23 +489,52 @@
             "uid": "vault-pg"
           },
           "refId": "A",
-          "rawSql": "SELECT day AS time, failed FROM v_failed_face_attempts WHERE $__timeFilter(day) ORDER BY 1",
-          "format": "time_series",
+          "rawSql": "SELECT to_char(day, 'YYYY-MM-DD') AS day, successful AS \"Successful\", unsuccessful AS \"Unsuccessful\" FROM v_face_attempts_per_day WHERE $__timeFilter(day) ORDER BY day",
+          "format": "table",
           "editorMode": "code",
           "rawQuery": true
         }
       ],
       "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "drawStyle": "bars",
-            "fillOpacity": 80,
-            "lineWidth": 1
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Successful"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Unsuccessful"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
           }
-        },
-        "overrides": []
+        ]
       },
       "options": {
+        "xField": "day",
+        "stacking": "none",
+        "groupWidth": 0.7,
+        "barWidth": 0.9,
         "legend": {
           "displayMode": "list",
           "placement": "bottom"
@@ -617,6 +646,101 @@
         }
       },
       "timeFrom": "7d"
+    },
+    {
+      "id": 14,
+      "title": "Face pipeline FPS",
+      "type": "timeseries",
+      "datasource": {
+        "type": "postgres",
+        "uid": "vault-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 49,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "vault-pg"
+          },
+          "refId": "A",
+          "rawSql": "SELECT $__timeGroup(ts, $__interval) AS time, avg(fps) AS fps FROM face_attempts WHERE $__timeFilter(ts) AND fps IS NOT NULL GROUP BY 1 ORDER BY 1",
+          "format": "time_series",
+          "editorMode": "code",
+          "rawQuery": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 15,
+      "title": "Face attempt latency",
+      "type": "timeseries",
+      "datasource": {
+        "type": "postgres",
+        "uid": "vault-pg"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 49,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "vault-pg"
+          },
+          "refId": "A",
+          "rawSql": "SELECT $__timeGroup(ts, $__interval) AS time, avg(latency_ms) AS avg, max(latency_ms) AS max FROM face_attempts WHERE $__timeFilter(ts) AND latency_ms IS NOT NULL GROUP BY 1 ORDER BY 1",
+          "format": "time_series",
+          "editorMode": "code",
+          "rawQuery": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 1
+          },
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
     }
   ],
   "templating": {

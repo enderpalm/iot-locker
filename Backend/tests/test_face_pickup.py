@@ -88,6 +88,15 @@ def test_no_match_or_bad_payload_only_logs(rig):
     assert rig.pub == []
 
 
+def test_fps_and_whole_attempt_latency_are_stored(rig):
+    def row(m):
+        asyncio.run(on_face("locker/gateway/face", {**m, "attempt_id": str(uuid.uuid4()), "match": False}))
+        return [a for s, a in rig.sql if s.startswith("INSERT INTO face_attempts")][-1]
+    lv = {"result": "pass", "latency_ms": 600}
+    assert row({"liveness": lv, "latency_ms": 910, "fps": 4.8})[7:] == (910, 4.8)   # top-level wins
+    assert row({"liveness": lv})[7:] == (600, None)   # older Pi: liveness latency, no fps
+
+
 def test_ack_of_face_job_sends_unlocked_feedback(rig):
     job = Job("pickup", 42, 1, "c1_in", AID, user_id=7, method="face", attempt_id=AID)
     bridge.S.jobs[1] = job
