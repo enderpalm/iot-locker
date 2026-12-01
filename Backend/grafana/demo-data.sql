@@ -67,7 +67,7 @@ SELECT ts, gen_random_uuid(), 1 + floor(random() * 3)::int, 99,
        CASE WHEN u < 0.75 OR (u >= 0.93 AND u < 0.97) THEN 0.363 + random() * 0.6 ELSE random() * 0.36 END,
        CASE WHEN u < 0.75 THEN true WHEN u < 0.85 THEN false WHEN u < 0.93 THEN false WHEN u < 0.97 THEN true ELSE false END,
        CASE WHEN u < 0.85 THEN 'pass' WHEN u < 0.97 THEN 'fail' ELSE 'unavailable' END,
-       random(), 200 + floor(random() * 700)::int, round((3.5 + random() * 3)::numeric, 1)
+       random(), 200 + floor(random() * 700)::int, round((2.5 + random() * 2.5)::numeric, 1)
 FROM (SELECT now() - random() * interval '7 days' AS ts, random() AS u FROM generate_series(1, 60)) f;
 
 -- About 15 alerts over 7 days, about 70% acknowledged.
