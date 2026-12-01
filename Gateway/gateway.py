@@ -1,7 +1,7 @@
 """Pi gateway: single owner of all MQTT topics (locker/gateway/*, locker/node/*, locker/alert/*),
 face pickup & enrollment flows, RPi sensor loop, ESP32 UART loop, and systemd watchdog (../protocol.md §2-5).
 Run: uv run --env-file .env python gateway.py"""
-import asyncio, contextlib, json, logging, math, os, socket, ssl, time, uuid
+import asyncio, contextlib, json, logging, math, os, socket, ssl, statistics, time, uuid
 from collections import deque
 from datetime import UTC, datetime
 import httpx
@@ -254,19 +254,24 @@ class Gateway:
         best, score, match, compared = inference.decide(emb, self.waiting, self.known, inference.MATCH_THRESHOLD)
         if match and self.matrix:
             self.matrix.show("checking")
-        frame_scores = [live_score] if live_score is not None else []
+        samples = [(live_score, crop_b64)] if live_score is not None else []
         if match and live_score is not None and inference.LIVE_FRAMES > 1:
             more = list(extra_frames) if extra_frames is not None else (
                 await self.grab_frames(inference.LIVE_FRAMES - 1) if self.cam is not None else []
             )
             for ef in more[:inference.LIVE_FRAMES - 1]:
                 try:
-                    _, s2, _, _ = await asyncio.to_thread(inference.analyze, ef)
+                    _, s2, c2, _ = await asyncio.to_thread(inference.analyze, ef)
                 except NotImplementedError:
-                    s2 = None
+                    s2, c2 = None, None
                 if s2 is not None:
-                    frame_scores.append(s2)
-            live_score = min(frame_scores)
+                    samples.append((s2, c2))
+            frame_scores = [s for s, _ in samples]
+            ranked = sorted(samples, key=lambda x: x[0])
+            live_score = round(statistics.median(frame_scores), 4)
+            crop_b64 = ranked[len(ranked) // 2][1] or crop_b64
+        else:
+            frame_scores = [live_score] if live_score is not None else []
         liveness = await inference.check_liveness(crop_b64 or frame_b64, local_score=live_score, attempt_id=attempt_id) if match else {"result": "skipped"}
         if len(frame_scores) > 1 and isinstance(liveness, dict):
             liveness["frame_scores"] = frame_scores

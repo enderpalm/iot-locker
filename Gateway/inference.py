@@ -91,7 +91,7 @@ def _square_crop(bgr, x: int, y: int, fw: int, fh: int, scale: float):
     x0, y0 = int(x + fw / 2.0 - sz / 2.0), int(y + fh / 2.0 - sz / 2.0)
     sub = bgr[max(0, y0):min(h, y0 + sz), max(0, x0):min(w, x0 + sz)]
     return cv2.copyMakeBorder(
-        sub, max(0, -y0), max(0, (y0 + sz) - h), max(0, -x0), max(0, (x0 + sz) - w), cv2.BORDER_REFLECT_101,
+        sub, max(0, -y0), max(0, (y0 + sz) - h), max(0, -x0), max(0, (x0 + sz) - w), cv2.BORDER_REPLICATE,
     )
 
 

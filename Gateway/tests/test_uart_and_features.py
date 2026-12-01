@@ -342,12 +342,12 @@ def test_camera_rotate_90_transposes_dimensions():
 
 
 def test_multiframe_passive_liveness_consensus_blocks_lucky_spoof_frame(tmp_path, monkeypatch):
-    """If 1 of 3 frames gets a lucky 0.97 score on a phone spoof but another scores 0.24, min() rejects it."""
+    """Median across 3 frames blocks a 1-lucky-frame spoof [0.97, 0.24, 0.54] while tolerating 1 soft real frame."""
     monkeypatch.setattr(inference, "EMBEDDINGS_FILE", tmp_path / "emb.json")
     monkeypatch.setattr(inference, "LIVE_FRAMES", 3)
-    monkeypatch.setattr(inference, "LIVE_PASS", 0.95)
+    monkeypatch.setattr(inference, "LIVE_PASS", 0.65)
     monkeypatch.setattr(inference, "LIVENESS_URL", "")
-    scores = iter([0.97, 0.24, 0.54, 0.99, 0.98, 0.99])
+    scores = iter([0.97, 0.24, 0.54, 0.08, 0.72, 0.85])
 
     def fake_analyze(_frame):
         return [1.0, 0.0, 0.0], next(scores), "crop", None
@@ -365,16 +365,16 @@ def test_multiframe_passive_liveness_consensus_blocks_lucky_spoof_frame(tmp_path
             sent.append((topic, payload))
         gw.pub = pub
 
-        # Attempt 1: phone spoof [0.97, 0.24, 0.54] -> min=0.24 -> fail
+        # Attempt 1: phone spoof [0.97, 0.24, 0.54] -> median=0.54 (< 0.65, no cloud) -> fail
         await gw.attempt("f1", extra_frames=["f2", "f3"])
-        # Attempt 2: real face [0.99, 0.98, 0.99] -> min=0.98 -> pass
+        # Attempt 2: real face with 1 soft frame [0.08, 0.72, 0.85] -> median=0.72 (>= 0.65) -> pass
         await gw.attempt("f4", extra_frames=["f5", "f6"])
 
     asyncio.run(go())
     faces = [p for t, p in sent if t.endswith("/face")]
-    assert faces[0]["liveness"]["result"] == "fail" and faces[0]["liveness"]["score"] == 0.24
+    assert faces[0]["liveness"]["result"] == "fail" and faces[0]["liveness"]["score"] == 0.54
     assert faces[0]["liveness"]["frame_scores"] == [0.97, 0.24, 0.54]
-    assert faces[1]["liveness"]["result"] == "pass" and faces[1]["liveness"]["score"] == 0.98
+    assert faces[1]["liveness"]["result"] == "pass" and faces[1]["liveness"]["score"] == 0.72
 
 
 def test_direct_gemini_liveness_parses_spoof_verdict(monkeypatch):
