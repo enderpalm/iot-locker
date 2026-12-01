@@ -83,5 +83,7 @@ test('database tab: byte sizes and cell text', () => {
   const d = new Date(2026, 11, 1, 11, 57, 24)
   assert.equal(cellText(d.toISOString()), '2026-12-01 11:57:24')
   assert.equal(cellText('2026-13-45T99:99:99Z'), '2026-13-45T99:99:99Z')
+  assert.equal(cellText(4.800000190734863), '4.8')
+  assert.equal(cellText(0.8686302185058594), '0.8686')
   assert.deepEqual([null, true, 3.5, 'abc', { a: 1 }].map(cellText), ['–', 'true', '3.5', 'abc', '{"a":1}'])
 })

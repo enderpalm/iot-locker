@@ -802,8 +802,8 @@ export function AdminDashboard() {
   </>
 }
 
-type DbTable = { name: string; chunks: number; bytes: number; rows: number; retention: string | null; latest: string | null }
-type DbRows = { table: string; columns: string[]; rows: Record<string, unknown>[] }
+type DbTable = { name: string; chunks: number; bytes: number; rows: number | null; retention: string | null; latest: string | null }
+type DbRows = { table: string; range: string; columns: string[]; rows: Record<string, unknown>[] }
 
 export function AdminDatabase() {
   const [range, setRange] = useState('24h'), [table, setTable] = useState('face_attempts')
@@ -823,15 +823,15 @@ export function AdminDatabase() {
       {info.data.hypertables.map(h => <button key={h.name} className="card flat link" aria-pressed={table === h.name} onClick={() => setTable(h.name)}
         style={{ textAlign: 'left', font: 'inherit', cursor: 'pointer', ...(table === h.name ? { borderColor: 'var(--fire)', background: 'var(--fire-soft)' } : {}) }}>
         <b>{h.name}</b>
-        <div className="muted">~{h.rows.toLocaleString()} rows · {bytesLabel(h.bytes)} · {h.chunks} chunk{h.chunks === 1 ? '' : 's'}</div>
+        <div className="muted">{h.rows?.toLocaleString() ?? '?'} rows · {bytesLabel(h.bytes)} · {h.chunks} chunk{h.chunks === 1 ? '' : 's'}</div>
         <div className="muted">Keeps {h.retention ?? 'forever'} · {h.latest ? `latest ${ago(h.latest)}` : 'no rows yet'}</div>
       </button>)}
     </div>
     {info.data.aggregates.length > 0 && <p className="muted">Continuous aggregates: {info.data.aggregates.map(a => a.view_name).join(', ')}</p>}
-    <section className="card flat" aria-live="polite">
+    <section className="card flat">
       <h2 style={{ marginTop: 0 }}>{table}</h2>
       {rows.err && <Banner tone="danger">{rows.err}</Banner>}
-      {!r || r.table !== table ? (!rows.err && <p className="muted">Loading…</p>) : r.rows.length === 0 ? <p className="muted">No rows in the last {RANGES.find(x => x[0] === range)![1]}.</p> :
+      {!r || r.table !== table || r.range !== range ? (!rows.err && <p className="muted" aria-live="polite">Loading…</p>) : r.rows.length === 0 ? <p className="muted" aria-live="polite">No rows in the last {RANGES.find(x => x[0] === range)![1]}.</p> :
         <div className="table-wrap" tabIndex={0} role="region" aria-label={`${table} rows`}>
           <table>
             <thead><tr>{r.columns.map(c => <th key={c} scope="col">{c}</th>)}</tr></thead>

@@ -167,5 +167,6 @@ export function cellText(v: unknown): string {
     if (isNaN(d.getTime())) return v
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
   }
+  if (typeof v === 'number' && !Number.isInteger(v)) return String(+v.toPrecision(4))   // real columns arrive as widened float4
   return String(v)
 }
