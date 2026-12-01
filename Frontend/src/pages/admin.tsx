@@ -17,7 +17,8 @@ const fail = (e: unknown) => toast(e instanceof Error ? e.message : 'Something w
 function useLive<T>(path: string, on: string[] = []) {
   const [data, setData] = useState<T | null>(null)
   const [err, setErr] = useState<string | null>(null)
-  const load = useCallback(() => api<T>(path).then(d => { setData(d); setErr(null) }, e => setErr(e.message)), [path])
+  const seq = useRef(0)   // newest request wins: a slow reply for an old path must not overwrite a newer one
+  const load = useCallback(() => { const id = ++seq.current; return api<T>(path).then(d => { if (id === seq.current) { setData(d); setErr(null) } }, e => { if (id === seq.current) setErr(e.message) }) }, [path])
   useEffect(() => { load(); return events('/events/admin', Object.fromEntries(on.map(k => [k, load])), load) }, [load]) // eslint-disable-line react-hooks/exhaustive-deps
   return { data, err, reload: load }
 }
@@ -802,7 +803,7 @@ export function AdminDashboard() {
 }
 
 type DbTable = { name: string; chunks: number; bytes: number; rows: number; retention: string | null; latest: string | null }
-type DbRows = { columns: string[]; rows: Record<string, unknown>[] }
+type DbRows = { table: string; columns: string[]; rows: Record<string, unknown>[] }
 
 export function AdminDatabase() {
   const [range, setRange] = useState('24h'), [table, setTable] = useState('face_attempts')
@@ -811,7 +812,6 @@ export function AdminDatabase() {
   const reloadInfo = info.reload, reloadRows = rows.reload
   useEffect(() => { const t = setInterval(() => { reloadInfo(); reloadRows() }, 30000); return () => clearInterval(t) }, [reloadInfo, reloadRows])   // not pushed: poll
   if (!info.data) return <Loading err={info.err} />
-  // ponytail: switching table/range keeps the previous rows on screen until the reply lands; fine for a 100-row admin view
   const r = rows.data
   return <>
     <div className="spread">
@@ -831,7 +831,7 @@ export function AdminDatabase() {
     <section className="card flat" aria-live="polite">
       <h2 style={{ marginTop: 0 }}>{table}</h2>
       {rows.err && <Banner tone="danger">{rows.err}</Banner>}
-      {!r ? (!rows.err && <p className="muted">Loading…</p>) : r.rows.length === 0 ? <p className="muted">No rows in the last {RANGES.find(x => x[0] === range)![1]}.</p> :
+      {!r || r.table !== table ? (!rows.err && <p className="muted">Loading…</p>) : r.rows.length === 0 ? <p className="muted">No rows in the last {RANGES.find(x => x[0] === range)![1]}.</p> :
         <div className="table-wrap" tabIndex={0} role="region" aria-label={`${table} rows`}>
           <table>
             <thead><tr>{r.columns.map(c => <th key={c} scope="col">{c}</th>)}</tr></thead>

@@ -164,6 +164,7 @@ export function cellText(v: unknown): string {
   if (typeof v === 'object') return JSON.stringify(v)
   if (typeof v === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d:\d\d)$/.test(v)) {
     const d = new Date(v)
+    if (isNaN(d.getTime())) return v
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
   }
   return String(v)
